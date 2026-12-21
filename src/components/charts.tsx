@@ -1,7 +1,7 @@
 // Chart conventions from roamingpulse GlobalOverview: no axis/tick lines, faint dashed grid,
 // dark tooltip, 2.5px monotone lines. Colors are CSS variables so light/dark switch without re-render.
 import type { CSSProperties, ReactNode } from 'react';
-import { Area, AreaChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Area, AreaChart, CartesianGrid, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Empty } from './ui.tsx';
 
 const tick = { fill: 'var(--chart-tick)', fontSize: 11 };
@@ -56,10 +56,29 @@ export function AreaTrend({ data, xKey, yKey, name, height = 280, yFormat, tipFo
           <XAxis dataKey={xKey} tick={tick} axisLine={false} tickLine={false} minTickGap={28} tickFormatter={xFormat} />
           <YAxis width={62} tick={{ ...tick, fontSize: 10 }} axisLine={false} tickLine={false} tickFormatter={yFormat} />
           <Tooltip {...tooltipStyle} formatter={(v) => (tipFormat ? tipFormat(Number(v)) : String(v))} labelFormatter={(l) => (xFormat ? xFormat(String(l)) : String(l))} />
-          <Area type="monotone" dataKey={yKey} name={name} stroke={color} strokeWidth={2.5} fill={`url(#rr-area-${yKey})`} isAnimationActive={false} />
+          <Area type="monotone" dataKey={yKey} name={name} stroke={color} strokeWidth={2.5} fill={`url(#rr-area-${yKey})`} dot={{ r: 3, strokeWidth: 2, fill: 'var(--surface)' }} activeDot={{ r: 5 }} isAnimationActive={false} />
         </AreaChart>
       </ResponsiveContainer>
     </div>
+  );
+}
+
+/** Share-of-total donut with a value legend underneath. Each entry carries its own `fill`. */
+export function Donut({ data, height = 220, tipFormat }: {
+  data: { name: string; value: number; fill: string; meta: string }[]; height?: number; tipFormat: (v: number) => string;
+}) {
+  return (
+    <>
+      <ResponsiveContainer width="100%" height={height}>
+        <PieChart>
+          <Pie data={data} dataKey="value" nameKey="name" innerRadius="62%" outerRadius="92%" stroke="var(--surface)" strokeWidth={2} isAnimationActive={false} />
+          <Tooltip {...tooltipStyle} formatter={(v) => tipFormat(Number(v))} />
+        </PieChart>
+      </ResponsiveContainer>
+      <ul className="rr-donut-legend">
+        {data.map((d) => <li key={d.name}><span className="rr-swatch" style={{ background: d.fill }} /><span className="rr-ellipsis">{d.name}</span><span>{d.meta}</span></li>)}
+      </ul>
+    </>
   );
 }
 

@@ -152,6 +152,17 @@ button.rr-axis-row:hover { background: var(--surface-muted); }
 .rr-detail ol b { display: block; font-size: 11px; color: var(--text-tertiary); font-weight: 500; }
 .rr-detail-cols { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
 
+/* one-line variant: matches the 26px row pitch of the gender stack next to it */
+@media (min-width: 769px) {
+  .rr-axis-row--compact { padding: 2px 0; grid-template-columns: minmax(70px, 110px) minmax(0, 1fr) 150px; }
+  .rr-axis-row--compact .rr-axis-v { white-space: nowrap; }
+  .rr-axis-row--compact .rr-axis-v small { display: inline; margin-left: 6px; }
+}
+
+.rr-donut-legend { list-style: none; display: grid; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+.rr-donut-legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.rr-donut-legend li > span:last-child { color: var(--text-tertiary); font-size: 11.5px; white-space: nowrap; }
+
 /* 100% stack */
 .rr-stack { display: flex; height: 18px; border-radius: 6px; overflow: hidden; background: var(--surface-muted); }
 .rr-stack i { display: grid; place-items: center; font-style: normal; font-size: 10px; font-weight: 700; color: #fff; overflow: hidden; white-space: nowrap; }
@@ -252,6 +263,9 @@ button.rr-heat__cell:hover { transform: translateY(-1px); box-shadow: var(--surf
 
 .overflow-x-auto { overflow-x: auto; }
 .content-table .rr-title { min-width: 220px; }
+/* tables that live in a half-width card */
+.content-table--tight th, .content-table--tight td { padding-left: 5px; padding-right: 5px; }
+.content-table--tight .rr-ubar { grid-template-columns: 28px auto; gap: 6px; }
 /* grid items default to min-width:auto, so a wide table would stretch the whole column on phones */
 .dashboard-grid { grid-template-columns: minmax(0, 1fr); }
 .dashboard-grid > *, .chart-grid > *, .two-col-grid > *, .kpi-grid > * { min-width: 0; }

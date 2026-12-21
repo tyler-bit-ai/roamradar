@@ -16,7 +16,6 @@ const NAV: { label: string; items: { path: string; label: string; ko: string; ic
     ],
   },
   { label: 'Outbound', ext: EXTERNAL_TOOLS.outbound, items: [{ path: '/domestic', label: 'Domestic eSIM', ko: '국내 판매 해외 eSIM', icon: 'plane', dir: 'out' }] },
-  { label: 'Tools', ext: EXTERNAL_TOOLS.other, items: [] },
 ];
 
 function NavIcon({ type }: { type: Icon }) {

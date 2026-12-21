@@ -30,7 +30,7 @@ export default function Overview() {
   const last = trend.at(-1), prev = trend.at(-2), yearAgo = last ? trend.find((x) => x.p === `${+last.p.slice(0, 4) - 1}${last.p.slice(4)}`) : undefined;
   const mom = last && prev ? (last.v - prev.v) / prev.v : null;
   const yoy = last && yearAgo ? (last.v - yearAgo.v) / yearAgo.v : null;
-  const topCountries = last ? (A?.detailTable ?? []).filter((r) => r.periodKey === last.p).map((r) => ({ name: r.normalizedCountryLabel, v: Number(r.shortTermVisitorsTotal ?? 0) })).sort((a, b) => b.v - a.v).slice(0, 8) : [];
+  const topCountries = last ? (A?.detailTable ?? []).filter((r) => r.periodKey === last.p).map((r) => ({ name: r.normalizedCountryLabel, v: Number(r.shortTermVisitorsTotal ?? 0) })).sort((a, b) => b.v - a.v).slice(0, 10) : [];
 
   /* KR-bound eSIM median in JP / US marketplaces (history.json medians x current FX) */
   const series = [
@@ -73,7 +73,7 @@ export default function Overview() {
         <Card eyebrow="Arrivals" title="방한 단기 입국자 월별 추이" sub="B1·B2·C1·C3·C4 합계 · 최근 36개월" actions={<Link className="rr-card-link" to="/arrivals">상세 보기 →</Link>}>
           {arrivals.loading ? <Skeleton h={260} /> : <AreaTrend data={trend.slice(-36)} xKey="p" yKey="v" name="단기 입국자" height={260} xFormat={period} yFormat={axisKo} tipFormat={(v) => `${fmt(v)}명`} color="var(--color-inbound)" />}
         </Card>
-        <Card eyebrow="Top countries" title={`국가별 단기 입국자${last ? ` (${period(last.p)})` : ''}`} sub="상위 8개 국가군">
+        <Card eyebrow="Top countries" title={`국가별 단기 입국자${last ? ` (${period(last.p)})` : ''}`} sub="상위 10개 국가군">
           {arrivals.loading ? <Skeleton /> : topCountries.length ? <div className="rr-hbars">
             {topCountries.map((c) => (
               <div className="rr-hbar" key={c.name}><span className="rr-hbar__label rr-ellipsis">{c.name}</span><span className="rr-hbar__track"><i style={{ width: `${c.v / topCountries[0].v * 100}%`, background: 'var(--color-inbound)' }} /></span><span className="rr-hbar__meta">{fmt(c.v)} · {pct(last ? c.v / last.v : 0)}</span></div>

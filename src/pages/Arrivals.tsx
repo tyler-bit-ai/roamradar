@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ActiveFilters, Card, Chip, Empty, FilterGroup, HelpModal, Insight, KpiCard, MultiSelect, Notice, Pager, Popover, Skeleton, ToggleGroup, useAsync, type Tag } from '../components/ui.tsx';
-import { AreaTrend, axisKo, Heatmap } from '../components/charts.tsx';
+import { AreaTrend, axisKo, Donut, Heatmap } from '../components/charts.tsx';
 import { Page } from '../components/Shell.tsx';
 import { DATASETS, loadArrivals, modesOf, monthlyTotalsOf, rowSnapshot, type ArrivalRow, type DatasetKey } from '../data/arrivals.ts';
 import { SOURCES } from '../data/sources.ts';
@@ -162,52 +162,46 @@ export default function Arrivals() {
         <KpiCard label="최다 국가" value={top?.[0] ?? '-'} color="purple" sub={top ? `${fmt(top[1])}명 · ${pct(total ? top[1] / total : 0)}` : '집계 가능한 데이터 없음'} />
       </div>
 
-      <Card eyebrow="Chart 01" title={`${cfg.noun} 월별 추이`} sub={`${modeLabel} · ${sel.countries.size || countryOptions.length}개 국가군`}>
-        {data.loading ? <Skeleton h={300} /> : <AreaTrend data={periods.filter((p) => byPeriod.get(p)! > 0).map((p) => ({ p, v: byPeriod.get(p) }))} xKey="p" yKey="v" name={cfg.noun} height={300} xFormat={period} yFormat={axisKo} tipFormat={(v) => `${fmt(v)}명`} color="var(--color-inbound)" />}
-        {last && <Insight>최근값 <b>{period(last)} {fmt(byPeriod.get(last))}명</b>{mom != null && <> · 전월 대비 {mom >= 0 ? '+' : ''}{(mom * 100).toFixed(1)}%</>}</Insight>}
-      </Card>
+      <div className="chart-grid">
+        <Card eyebrow="Chart 01" title={`${cfg.noun} 월별 추이`} sub={`${modeLabel} · ${sel.countries.size || countryOptions.length}개 국가군`}>
+          {data.loading ? <Skeleton h={300} /> : <AreaTrend data={periods.filter((p) => byPeriod.get(p)! > 0).map((p) => ({ p, v: byPeriod.get(p) }))} xKey="p" yKey="v" name={cfg.noun} height={300} xFormat={period} yFormat={axisKo} tipFormat={(v) => `${fmt(v)}명`} color="var(--color-inbound)" />}
+          {last && <Insight>최근값 <b>{period(last)} {fmt(byPeriod.get(last))}명</b>{mom != null && <> · 전월 대비 {mom >= 0 ? '+' : ''}{(mom * 100).toFixed(1)}%</>}</Insight>}
+        </Card>
+        <Card eyebrow="Chart 02" title="대륙별 분포" sub={`총 ${fmt(total)}명`}>
+          {data.loading ? <Skeleton h={300} /> : continents.length ? <Donut tipFormat={(v) => `${fmt(v)}명`}
+            data={continents.map(([n, v]) => ({ name: n, value: v, fill: continentColor(n), meta: `${fmt(v)}명 · ${pct(total ? v / total : 0)}` }))} /> : <Empty />}
+        </Card>
+      </div>
 
       <div className="two-col-grid">
-        <Card eyebrow="Chart 02" title={`국가별 ${cfg.ratioLabel}`} sub={`${modeLabel} ÷ 국가별 총 입국자`}>
+        <Card eyebrow="Chart 03" title={`국가별 ${cfg.ratioLabel}`} sub={`${modeLabel} ÷ 국가별 총 입국자`}>
           {data.loading ? <Skeleton /> : visaRatio.length ? <div className="rr-hbars">{(() => { const mx = Math.max(0.01, ...visaRatio.map((x) => x.ratio!)); return visaRatio.map((x) => hbar(x.name, x.ratio! / mx, pct(x.ratio))); })()}</div> : <Empty />}
         </Card>
-        <Card eyebrow="Chart 03" title={`국가별 ${cfg.noun} 비중`} sub={`총 ${fmt(total)}명`}>
+        <Card eyebrow="Chart 04" title={`국가별 ${cfg.noun} 비중`} sub={`총 ${fmt(total)}명`}>
           {data.loading ? <Skeleton /> : byCountry.length ? <div className="rr-hbars">{byCountry.map(([n, v]) => hbar(n, v / (byCountry[0][1] || 1), `${fmt(v)}명 · ${pct(total ? v / total : 0)}`))}</div> : <Empty />}
         </Card>
       </div>
 
-      <Card eyebrow="Chart 04" title="국가별 성별 비중" sub={`${modeLabel} · 남성 / 여성`}
-        actions={<div className="rr-legend"><span><span className="rr-swatch" style={{ background: 'var(--s1)' }} />남성</span><span><span className="rr-swatch" style={{ background: 'var(--s2)' }} />여성</span></div>}>
-        {data.loading ? <Skeleton /> : gender.length ? <div style={{ display: 'grid', gap: 8 }}>
-          {gender.map((g) => (
-            <div key={g.name} className="rr-stack-row">
-              <span className="rr-ellipsis" style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>{g.name}</span>
-              <div className="rr-stack" role="img" aria-label={`${g.name} 남성 ${pct(g.male / g.t)}, 여성 ${pct(g.female / g.t)}`}>
-                <i style={{ width: `${g.male / g.t * 100}%`, background: 'var(--s1)' }}>{g.male / g.t >= 0.12 ? pct(g.male / g.t) : ''}</i>
-                <i style={{ width: `${g.female / g.t * 100}%`, background: 'var(--s2)' }}>{g.female / g.t >= 0.12 ? pct(g.female / g.t) : ''}</i>
-              </div>
-              <span className="rr-stack-row__v">{fmt(g.t)}명</span>
-            </div>
-          ))}
-        </div> : <Empty />}
-      </Card>
-
-      <Card eyebrow="Chart 05" title="국가 × 월 히트맵" sub="최근 12개월 · 상위 10개 국가군 (전체 범위 기준 색상)">
-        {data.loading ? <Skeleton /> : recent.length ? <>
-          <Heatmap scale="all" rows={top10.map((c) => ({ key: c, label: c }))} cols={recent.map((p) => ({ key: p, label: period(p).slice(2) }))}
-            cell={(c, p) => { const v = heat.get(`${c}|${p}`) ?? 0; return { value: v, label: axisKo(v), title: `${c} ${period(p)}: ${fmt(v)}명` }; }} />
-          <div className="rr-heat-legend"><span>적음</span><i /><span>많음</span></div>
-        </> : <Empty />}
-      </Card>
-
       <div className="two-col-grid">
-        <Card eyebrow="Chart 06" title="대륙별 분포" sub={`총 ${fmt(total)}명`}>
-          {data.loading ? <Skeleton /> : continents.length ? <div className="rr-hbars">{continents.map(([n, v]) => hbar(n, v / (continents[0][1] || 1), `${fmt(v)}명 · ${pct(total ? v / total : 0)}`, continentColor(n)))}</div> : <Empty />}
+        <Card eyebrow="Chart 05" title="국가별 성별 비중" sub={`${modeLabel} · 남성 / 여성`}
+          actions={<div className="rr-legend"><span><span className="rr-swatch" style={{ background: 'var(--s1)' }} />남성</span><span><span className="rr-swatch" style={{ background: 'var(--s2)' }} />여성</span></div>}>
+          {data.loading ? <Skeleton /> : gender.length ? <div style={{ display: 'grid', gap: 8 }}>
+            {gender.map((g) => (
+              <div key={g.name} className="rr-stack-row">
+                <span className="rr-ellipsis" style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>{g.name}</span>
+                <div className="rr-stack" role="img" aria-label={`${g.name} 남성 ${pct(g.male / g.t)}, 여성 ${pct(g.female / g.t)}`}>
+                  <i style={{ width: `${g.male / g.t * 100}%`, background: 'var(--s1)' }}>{g.male / g.t >= 0.12 ? pct(g.male / g.t) : ''}</i>
+                  <i style={{ width: `${g.female / g.t * 100}%`, background: 'var(--s2)' }}>{g.female / g.t >= 0.12 ? pct(g.female / g.t) : ''}</i>
+                </div>
+                <span className="rr-stack-row__v">{fmt(g.t)}명</span>
+              </div>
+            ))}
+          </div> : <Empty />}
         </Card>
-        <Card eyebrow="Chart 07" title="전년동월비 (YoY) 순위" sub={yoy.label || '비교할 데이터가 없습니다.'}>
+        <Card eyebrow="Chart 06" title="전년동월비 (YoY) 순위" sub={yoy.label || '비교할 데이터가 없습니다.'}>
           {data.loading ? <Skeleton /> : yoy.list.length ? <>
             {(() => { const mx = Math.max(0.01, ...yoy.list.map((x) => Math.abs(x.ch))); return yoy.list.map((x, i) => (
-              <div key={x.name} className="rr-axis-row">
+              <div key={x.name} className="rr-axis-row rr-axis-row--compact">
                 <span className="rr-name"><span className="rr-rank__no" style={i < 3 ? { background: 'var(--accent-soft)', color: 'var(--wds-blue)' } : undefined}>{i + 1}</span><span className="rr-ellipsis">{x.name}</span></span>
                 <div className="rr-axis"><i style={{ [x.ch >= 0 ? 'left' : 'right']: '50%', width: `${Math.abs(x.ch) / mx * 50}%`, background: x.ch >= 0 ? 'var(--s3)' : 'var(--error)' }} /></div>
                 <span className="rr-axis-v" style={{ color: x.ch >= 0 ? 'var(--pos)' : 'var(--neg)' }}>{x.ch >= 0 ? '+' : ''}{(x.ch * 100).toFixed(1)}%<small>{fmt(x.cur)}명</small></span>
@@ -216,6 +210,14 @@ export default function Arrivals() {
           </> : <Empty>비교할 데이터가 없습니다.</Empty>}
         </Card>
       </div>
+
+      <Card eyebrow="Chart 07" title="국가 × 월 히트맵" sub="최근 12개월 · 상위 10개 국가군 (전체 범위 기준 색상)">
+        {data.loading ? <Skeleton /> : recent.length ? <>
+          <Heatmap scale="all" rows={top10.map((c) => ({ key: c, label: c }))} cols={recent.map((p) => ({ key: p, label: period(p).slice(2) }))}
+            cell={(c, p) => { const v = heat.get(`${c}|${p}`) ?? 0; return { value: v, label: axisKo(v), title: `${c} ${period(p)}: ${fmt(v)}명` }; }} />
+          <div className="rr-heat-legend"><span>적음</span><i /><span>많음</span></div>
+        </> : <Empty />}
+      </Card>
 
       <Card eyebrow="Detail" title="상세 데이터" sub={`${fmt(tableRows.length)}건 · 현재 필터 적용`}
         actions={<div className="rr-table-tools">

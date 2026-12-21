@@ -279,49 +279,54 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
         )}
       </Card>
 
-      <div className="chart-grid">
-        <Card eyebrow="Trend" title={`수집 시점별 중앙가 추이 (${cfg.currency})`} sub={`표본 ${cfg.minTrendN}개 미만 수집분은 제외 · 범례를 눌러 국가를 켜고 끕니다.`}
-          actions={cfg.trendBySite ? <ToggleGroup value={trendSite} onChange={setTrendSite} options={sites.map((s) => [s, cfg.sites[s].n] as [string, string])} /> : undefined}>
-          {history.loading ? <Skeleton h={280} /> : <>
-            <div className="rr-legend" style={{ marginBottom: 8 }}>
-              {trendCountries.map((c) => (
-                <button key={c} type="button" aria-pressed={!off.has(c)} onClick={() => { const s = new Set(off); s.has(c) ? s.delete(c) : s.add(c); setOff(s); }}><span className="rr-swatch" style={{ background: countryColor(c) }} />{cn(c)}</button>
-              ))}
+      <Card eyebrow="Trend" title={`수집 시점별 중앙가 추이 (${cfg.currency})`} sub={`표본 ${cfg.minTrendN}개 미만 수집분은 제외 · 범례를 눌러 국가를 켜고 끕니다.`}
+        actions={cfg.trendBySite ? <ToggleGroup value={trendSite} onChange={setTrendSite} options={sites.map((s) => [s, cfg.sites[s].n] as [string, string])} /> : undefined}>
+        {history.loading ? <Skeleton h={280} /> : <>
+          <div className="rr-legend" style={{ marginBottom: 8 }}>
+            {trendCountries.map((c) => (
+              <button key={c} type="button" aria-pressed={!off.has(c)} onClick={() => { const s = new Set(off); s.has(c) ? s.delete(c) : s.add(c); setOff(s); }}><span className="rr-swatch" style={{ background: countryColor(c) }} />{cn(c)}</button>
+            ))}
+          </div>
+          <LineTrend data={trendData} xKey="d" xFormat={(d) => d.slice(2).replace(/-/g, '.')}
+            series={trendCountries.filter((c) => !off.has(c)).map((c) => ({ key: c, name: cn(c), color: countryColor(c) }))}
+            yFormat={(v) => (cfg.currency === 'JPY' ? '¥' + fmt(v) : '$' + v.toFixed(v < 10 ? 1 : 0))} tipFormat={cur$} />
+          <Insight>{trendChange.length ? <>{trendDates[0]} 대비 <b>{cn(trendChange[0][0])}</b> 중앙가는 {Math.abs(trendChange[0][1]).toFixed(1)}% {trendChange[0][1] < 0 ? '하락' : '상승'}, <b>{cn(trendChange.at(-1)![0])}</b>{topic(cn(trendChange.at(-1)![0]))} {Math.abs(trendChange.at(-1)![1]).toFixed(1)}% {trendChange.at(-1)![1] < 0 ? '하락' : '상승'}했습니다.</> : null}</Insight>
+        </>}
+      </Card>
+
+      <Card eyebrow="Competition" title={`${cfg.vendorLabel} 경쟁력`} sub="국가 × 기간권 칸마다 1일당 최저가를 가진 곳을 집계합니다.">
+        {loading ? <Skeleton /> : (() => {
+          const { ranked, total } = vendorStats(rows);
+          const mx = Math.max(1, ...ranked.map((v) => v.wins));
+          const shown = ranked.slice(0, cfg.vendorBy === 'site' ? 10 : 6);
+          return shown.length ? <>
+            <div className="overflow-x-auto">
+              <table className="content-table">
+                <thead><tr><th>#</th><th>{cfg.vendorLabel}</th><th>최저가 보유</th><th className="is-num">상품 수</th><th className="is-num">1일당 중앙</th><th className="is-num">최저 1일가</th><th className="is-num">5G</th><th className="is-num">평균 리뷰</th></tr></thead>
+                <tbody>
+                  {shown.map((v, i) => {
+                    const mn = minBy(v.rows, (r) => r.unit), units = v.rows.map((r) => r.unit).filter((u): u is number => u != null);
+                    const rv = v.rows.map((r) => r.reviewCount).filter((n): n is number => n != null);
+                    return (
+                      <tr key={v.name}>
+                        <td><span className="rr-rank__no" style={i < 3 ? { background: 'var(--accent-soft)', color: 'var(--wds-blue)' } : undefined}>{i + 1}</span></td>
+                        <td className="nw"><Name c={vendorColor(v.name)}>{v.name}</Name></td>
+                        <td style={{ width: '30%', minWidth: 160 }}><div className="rr-bar"><i style={{ width: `${v.wins / mx * 100}%`, background: vendorColor(v.name) }} /></div><div className="rr-sub">{v.wins}칸 ({Math.round(v.wins / (total || 1) * 100)}%)</div></td>
+                        <td className="is-num">{fmt(v.rows.length)}</td>
+                        <td className="is-num">{won(med(units))}</td>
+                        <td className="is-num"><b>{won(mn?.unit)}</b></td>
+                        <td className="is-num">{Math.round(v.rows.filter((r) => r.gen === '5g_capable').length / v.rows.length * 100)}%</td>
+                        <td className="is-num">{rv.length ? fmt(rv.reduce((a, b) => a + b, 0) / rv.length) : '-'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <LineTrend data={trendData} xKey="d" xFormat={(d) => d.slice(2).replace(/-/g, '.')}
-              series={trendCountries.filter((c) => !off.has(c)).map((c) => ({ key: c, name: cn(c), color: countryColor(c) }))}
-              yFormat={(v) => (cfg.currency === 'JPY' ? '¥' + fmt(v) : '$' + v.toFixed(v < 10 ? 1 : 0))} tipFormat={cur$} />
-            <Insight>{trendChange.length ? <>{trendDates[0]} 대비 <b>{cn(trendChange[0][0])}</b> 중앙가는 {Math.abs(trendChange[0][1]).toFixed(1)}% {trendChange[0][1] < 0 ? '하락' : '상승'}, <b>{cn(trendChange.at(-1)![0])}</b>{topic(cn(trendChange.at(-1)![0]))} {Math.abs(trendChange.at(-1)![1]).toFixed(1)}% {trendChange.at(-1)![1] < 0 ? '하락' : '상승'}했습니다.</> : null}</Insight>
-          </>}
-        </Card>
-        <Card eyebrow="Competition" title={`${cfg.vendorLabel} 경쟁력`} sub="국가 × 기간권 칸마다 1일당 최저가를 가진 곳을 집계합니다.">
-          {loading ? <Skeleton /> : (() => {
-            const { ranked, total } = vendorStats(rows);
-            const mx = Math.max(1, ...ranked.map((v) => v.wins));
-            const shown = ranked.slice(0, cfg.vendorBy === 'site' ? 10 : 6);
-            return shown.length ? <>
-              <ol className="rr-rank">
-                {shown.map((v, i) => {
-                  const mn = minBy(v.rows, (r) => r.unit), units = v.rows.map((r) => r.unit).filter((u): u is number => u != null);
-                  const rv = v.rows.map((r) => r.reviewCount).filter((n): n is number => n != null);
-                  return (
-                    <li key={v.name}>
-                      <span className="rr-rank__no">{i + 1}</span>
-                      <div style={{ minWidth: 0 }}>
-                        <div className="rr-rank__name rr-ellipsis"><Name c={vendorColor(v.name)}>{v.name}</Name></div>
-                        <div className="rr-bar"><i style={{ width: `${v.wins / mx * 100}%`, background: vendorColor(v.name) }} /></div>
-                        <div className="rr-rank__sub">최저가 {v.wins}칸 ({Math.round(v.wins / (total || 1) * 100)}%) · 상품 {v.rows.length}개 · 1일당 중앙 {won(med(units))} · 5G {Math.round(v.rows.filter((r) => r.gen === '5g_capable').length / v.rows.length * 100)}% · 평균 리뷰 {rv.length ? fmt(rv.reduce((a, b) => a + b, 0) / rv.length) : '-'}</div>
-                      </div>
-                      <div className="rr-rank__val">{won(mn?.unit)}<small>최저 1일가</small></div>
-                    </li>
-                  );
-                })}
-              </ol>
-              {ranked.length > shown.length && <p className="section-copy">외 {ranked.length - shown.length}개 {cfg.vendorLabel} (필터·검색으로 확인)</p>}
-            </> : <Empty />;
-          })()}
-        </Card>
-      </div>
+            {ranked.length > shown.length && <p className="section-copy">외 {ranked.length - shown.length}개 {cfg.vendorLabel} (필터·검색으로 확인)</p>}
+          </> : <Empty />;
+        })()}
+      </Card>
 
       <Card eyebrow="Heatmap" title="국가 × 기간권 1일당 가격 (KRW)" sub="열(기간권)마다 색을 비교합니다. 초록 테두리는 해당 기간권 최저가, 셀을 누르면 국가·기간 필터가 적용됩니다."
         actions={<ToggleGroup value={hm} onChange={setHm} options={[['min', '최저가'], ['med', '중앙가']]} />}>

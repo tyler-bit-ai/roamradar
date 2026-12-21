@@ -209,7 +209,7 @@ export default function DomesticEsim() {
         )}
       </Card>
 
-      <div className="chart-grid">
+      <div className="two-col-grid">
         <Card eyebrow="Trend" title={`사이트별 ${TREND_DAYS}일권 최저가 추이`} sub="수집 시점마다 사이트별 7일 상품 최저가입니다. 범례를 눌러 사이트를 켜고 끕니다."
           actions={<ToggleGroup value={tc} onChange={setTrendCountry} options={countries.map(([c, n]) => [c, n] as [string, string])} />}>
           {history.length < 2 ? (history.length ? <Empty>비교할 수집 이력이 부족합니다.</Empty> : <Skeleton h={280} />) : <>
@@ -226,6 +226,39 @@ export default function DomesticEsim() {
             <Insight>{cheapest ? <>{cname(tc)} {TREND_DAYS}일 기준 최근 수집 최저가는 <b>{sl(cheapest.s)} {won(cheapest.last)}</b>.{drop && drop.p < 0 ? <> 첫 수집 대비 가장 많이 내린 곳은 <b>{sl(drop.s)} ({Math.round(drop.p * 100)}%)</b>입니다.</> : null}</> : null}</Insight>
           </>}
         </Card>
+        <Card eyebrow="Value" title="가성비 Top 10 (₩/GB/일)" sub="무제한은 100GB로 계산합니다. 용량 정보가 없는 옵션은 제외됩니다.">
+          <div className="overflow-x-auto">
+            <table className="content-table market-table content-table--tight">
+              <thead><tr><th>#</th><th>국가</th><th>사이트</th><th>일수 · 데이터</th><th>망</th><th className="is-num">최저가</th><th className="is-num">₩/GB/일</th></tr></thead>
+              <tbody>
+                {valued.length ? valued.map(({ r, u }, i) => (
+                  <tr key={diffKey(r)}>
+                    <td><span className="rr-rank__no" style={i < 3 ? { background: 'var(--accent-soft)', color: 'var(--wds-blue)' } : undefined}>{i + 1}</span></td>
+                    <td className="nw">{r.country_name_ko}</td><td className="nw"><Name c={siteStyle(r.site).c}>{r.site_label}</Name></td>
+                    <td className="nw">{r.days}일 · {r.data_quota_label ?? '-'}</td><td><NetTag n={r.network_type} /></td>
+                    <td className="is-num">{won(r.lowest_price_krw)}</td>
+                    <td className="is-num"><span className="rr-ubar"><i style={{ '--w': `${Math.max(8, u! / valued.at(-1)!.u! * 100)}%`, '--c': u! <= valued[0].u! * 1.15 ? 'var(--s3)' : 'var(--s1)' } as CSSProperties} /><b>{u!.toFixed(1)}</b></span></td>
+                  </tr>
+                )) : <tr><td colSpan={7}><Empty>가성비 계산 가능한 데이터가 없습니다.</Empty></td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </div>
+
+      <Card eyebrow="Heatmap" title="국가 × 사용일수 최저가 (총액 KRW)" sub="열(일수)마다 색을 비교합니다. 초록 테두리는 해당 일수 최저가, 셀을 누르면 국가·일수 필터가 적용됩니다.">
+        {loading ? <Skeleton /> : <Heatmap rows={countries.map(([c, n]) => ({ key: c, label: <>{n} <span className="muted-label">{c}</span></> }))} cols={HEATMAP_DAYS.map((d) => ({ key: String(d), label: `${d}일` }))}
+          cell={(c, d) => {
+            const r = cells.get(`${c}|${d}`); if (!r) return null;
+            const sel = F.country === c && F.days === d;
+            return { value: r.lowest_price_krw, label: won(r.lowest_price_krw), sub: r.site_label, win: r.lowest_price_krw === colMin[+d], sel,
+              title: `${cname(c)} ${d}일 ${won(r.lowest_price_krw)} · ${r.site_label} · ${r.data_quota_label ?? '용량 정보 없음'} ${r.network_type}`,
+              onClick: () => { upd({ country: c, days: d, sort: 'price' }); setTrendCountry(c); } };
+          }} />}
+        <div className="rr-heat-legend"><span>저렴</span><i /><span>비쌈</span></div>
+      </Card>
+
+      <div className="two-col-grid">
         <Card eyebrow="Competition" title="벤더 경쟁력" sub="히트맵 칸별 최저가 보유 수와 현재 필터 기준 최저가">
           {loading ? <Skeleton /> : vendors.length ? (
             <ol className="rr-rank">
@@ -243,21 +276,6 @@ export default function DomesticEsim() {
             </ol>
           ) : <Empty>사이트를 선택하세요.</Empty>}
         </Card>
-      </div>
-
-      <Card eyebrow="Heatmap" title="국가 × 사용일수 최저가 (총액 KRW)" sub="열(일수)마다 색을 비교합니다. 초록 테두리는 해당 일수 최저가, 셀을 누르면 국가·일수 필터가 적용됩니다.">
-        {loading ? <Skeleton /> : <Heatmap rows={countries.map(([c, n]) => ({ key: c, label: <>{n} <span className="muted-label">{c}</span></> }))} cols={HEATMAP_DAYS.map((d) => ({ key: String(d), label: `${d}일` }))}
-          cell={(c, d) => {
-            const r = cells.get(`${c}|${d}`); if (!r) return null;
-            const sel = F.country === c && F.days === d;
-            return { value: r.lowest_price_krw, label: won(r.lowest_price_krw), sub: r.site_label, win: r.lowest_price_krw === colMin[+d], sel,
-              title: `${cname(c)} ${d}일 ${won(r.lowest_price_krw)} · ${r.site_label} · ${r.data_quota_label ?? '용량 정보 없음'} ${r.network_type}`,
-              onClick: () => { upd({ country: c, days: d, sort: 'price' }); setTrendCountry(c); } };
-          }} />}
-        <div className="rr-heat-legend"><span>저렴</span><i /><span>비쌈</span></div>
-      </Card>
-
-      <div className="two-col-grid">
         <Card eyebrow="Network" title="Local vs Roaming 가격 차이" sub="같은 사이트·일수·용량 조건에서 Roaming 평균가가 Local보다 얼마나 비싼지 (+면 Local 유리)">
           {loading ? <Skeleton /> : <>
             {prem.map((p) => (
@@ -271,24 +289,6 @@ export default function DomesticEsim() {
             <div className="rr-axis-legend"><span /><div><span>◀ Roaming 유리</span><span>Local 유리 ▶</span></div><span /></div>
             <Insight>{premValid.length ? (() => { const big = [...premValid].sort((a, b) => Math.abs(b.pct!) - Math.abs(a.pct!))[0]; return <>{premValid.length}개국 중 <b>{premValid.filter((p) => p.pct! > 0).length}개국</b>에서 Local이 더 저렴합니다. 차이가 가장 큰 곳은 <b>{big.name} ({big.pct! >= 0 ? '+' : '−'}{Math.abs(big.pct!).toFixed(1)}%)</b>입니다.</>; })() : 'Local/Roaming 비교 데이터가 부족합니다.'}</Insight>
           </>}
-        </Card>
-        <Card eyebrow="Value" title="가성비 Top 10 (₩/GB/일)" sub="무제한은 100GB로 계산합니다. 용량 정보가 없는 옵션은 제외됩니다.">
-          <div className="overflow-x-auto">
-            <table className="content-table market-table">
-              <thead><tr><th>#</th><th>국가</th><th>사이트</th><th className="is-num">일수</th><th>데이터</th><th>망</th><th className="is-num">최저가</th><th className="is-num">₩/GB/일</th></tr></thead>
-              <tbody>
-                {valued.length ? valued.map(({ r, u }, i) => (
-                  <tr key={diffKey(r)}>
-                    <td><span className="rr-rank__no" style={i < 3 ? { background: 'var(--accent-soft)', color: 'var(--wds-blue)' } : undefined}>{i + 1}</span></td>
-                    <td className="nw">{r.country_name_ko}</td><td className="nw"><Name c={siteStyle(r.site).c}>{r.site_label}</Name></td>
-                    <td className="is-num">{r.days}일</td><td className="nw">{r.data_quota_label ?? '-'}</td><td><NetTag n={r.network_type} /></td>
-                    <td className="is-num">{won(r.lowest_price_krw)}</td>
-                    <td className="is-num"><span className="rr-ubar"><i style={{ '--w': `${Math.max(8, u! / valued.at(-1)!.u! * 100)}%`, '--c': u! <= valued[0].u! * 1.15 ? 'var(--s3)' : 'var(--s1)' } as CSSProperties} /><b>{u!.toFixed(1)}</b></span></td>
-                  </tr>
-                )) : <tr><td colSpan={8}><Empty>가성비 계산 가능한 데이터가 없습니다.</Empty></td></tr>}
-              </tbody>
-            </table>
-          </div>
         </Card>
       </div>
 

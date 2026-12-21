@@ -16,10 +16,6 @@ export const EXTERNAL_TOOLS = {
     { label: 'Competitor Monitor', labelKo: 'KT·LGU+ 로밍 상품', url: 'https://outbound-dashboard-orpin.vercel.app/' },
     { label: 'Churn Analyzer', labelKo: '로밍 이탈 분석', url: 'https://churnanalyzer.vercel.app/' },
   ],
-  other: [
-    { label: 'NewsCollector', labelKo: '뉴스 수집', url: 'https://github.com/tyler-bit-ai/NewsCollectorV2' },
-    { label: 'YouTube Comments', labelKo: '유튜브 댓글 분석', url: 'https://youtubecommentanalysisversel.vercel.app/' },
-  ],
 };
 
 const cache = new Map<string, Promise<unknown>>();
