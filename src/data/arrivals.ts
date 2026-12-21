@@ -1,5 +1,5 @@
 // 방한 외국인 입국 통계 (kresident). Monthly x country-group rows with per-visa-mode fields.
-import { getJson, SOURCES } from './sources.ts';
+import { getJson, resolveSource } from './sources.ts';
 
 export type DatasetKey = 'short' | 'long';
 export interface VisitMode { key: string; label: string; shortLabel: string; fields: { total: string; male: string; female: string; share: string; ratio: string } }
@@ -31,7 +31,7 @@ export const DATASETS: Record<DatasetKey, { label: string; file: string; noun: s
   long: { label: '장기', file: 'long_term_data.json', noun: '장기 입국자', ratioLabel: '장기 비자 비율', exportPrefix: 'roamradar-arrivals-long' },
 };
 
-export const loadArrivals = (k: DatasetKey) => getJson<ArrivalDataset>(SOURCES.arrivals.data + DATASETS[k].file);
+export const loadArrivals = (k: DatasetKey) => resolveSource('arrivals').then((s) => getJson<ArrivalDataset>(s.base + DATASETS[k].file));
 export const modesOf = (k: DatasetKey, d: ArrivalDataset | null): VisitMode[] => (k === 'short' ? SHORT_MODES : d?.metadata.visitModes ?? []);
 
 export interface Snapshot { total: number; male: number | null; female: number | null; shareRatio: number | null; visaRatio: number | null }

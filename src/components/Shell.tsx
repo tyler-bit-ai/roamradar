@@ -69,7 +69,7 @@ function Sidebar({ open, onCollapse, onNavigate }: { open: boolean; onCollapse: 
         <span className="wds-sidebar__status-dot" />
         <div>
           <div className="wds-sidebar__status-label">4개 데이터 소스 연결</div>
-          <div className="wds-sidebar__status-time">원본 파이프라인 그대로 사용</div>
+          <div className="wds-sidebar__status-time">수집기 직접 수신 · 기존 대시보드 대체 경로</div>
         </div>
       </div>
     </aside>

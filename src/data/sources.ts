@@ -1,6 +1,15 @@
-// Every external data location in one place. All legacy dashboards are on the same origin and
-// serve `Access-Control-Allow-Origin: *`, so RoamRadar only reads their published files (never writes).
+// Every external data location in one place.
+//
+// Two tracks while the legacy dashboards fade out:
+//   direct  - the collectors push a bundle into this repo (public/data/<source>/manifest.json, schema v2),
+//             served from the same deployment. Preferred.
+//   legacy  - the files the legacy dashboards publish on their own GitHub Pages (same origin, CORS *).
+//             Used only when the direct bundle is missing or has another schema version.
 const ORIGIN = 'https://tyler-bit-ai.github.io';
+const BASE = (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/roamradar/';
+
+export type SourceKey = 'jp' | 'us' | 'domestic' | 'arrivals';
+export const SCHEMA_VERSION = 2;
 
 export const SOURCES = {
   jp: { data: `${ORIGIN}/eSIMPriceJapan/dashboard/data/`, legacy: `${ORIGIN}/eSIMPriceJapan/dashboard/`, repo: 'https://github.com/tyler-bit-ai/eSIMPriceJapan' },
@@ -8,6 +17,9 @@ export const SOURCES = {
   domestic: { data: `${ORIGIN}/eSIMPriceCollectorDomestic/data/`, legacy: `${ORIGIN}/eSIMPriceCollectorDomestic/`, repo: 'https://github.com/tyler-bit-ai/eSIMPriceCollectorDomestic' },
   arrivals: { data: `${ORIGIN}/kresident/data/`, legacy: `${ORIGIN}/kresident/`, repo: 'https://github.com/tyler-bit-ai/kresident' },
 } as const;
+
+/** Base URL of the direct (track B) bundle for a source. */
+export const directBase = (k: SourceKey) => `${BASE}data/${k}/`;
 
 /** Tools from the legacy Program Hub that stay as external links. */
 export const EXTERNAL_TOOLS = {
@@ -20,7 +32,7 @@ export const EXTERNAL_TOOLS = {
 
 const cache = new Map<string, Promise<unknown>>();
 
-/** Fetch once per session (HTTP cache still applies; the legacy pages use no-store, we let GitHub's 10 min max-age work). */
+/** Fetch once per session (HTTP cache still applies; GitHub Pages sends a 10 min max-age). */
 export function getJson<T>(url: string): Promise<T> {
   if (!cache.has(url)) {
     const p = fetch(url).then((r) => { if (!r.ok) throw new Error(`${r.status} ${url}`); return r.json(); });
@@ -36,4 +48,26 @@ export function getText(url: string): Promise<string> {
     cache.set(url, p);
   }
   return cache.get(url) as Promise<string>;
+}
+
+/* ── direct bundle manifest ── */
+export interface ManifestDataset { id: string; date?: string; file: string; count?: number | null; crawled_at?: string | null; collected_at?: string | null; generated_at?: string | null; countries?: string[]; series?: string[] }
+export interface ManifestSeries { site: string; site_label?: string; country?: string; crawled_at?: string | null; collected_at?: string | null; item_count?: number | null; option_count?: number; previous_count?: number; status: 'ok' | 'stale' }
+export interface Manifest { schema_version: number; spec_version?: number; source: SourceKey; generated_at: string; run_id: string | null; datasets: ManifestDataset[]; series?: ManifestSeries[]; files: string[]; currency?: string; price_field?: string }
+
+export type Resolved = { mode: 'direct'; base: string; manifest: Manifest } | { mode: 'legacy'; base: string; manifest: null; reason: string };
+
+export function pickResolved(k: SourceKey, m: Manifest | null, error?: string): Resolved {
+  return m?.schema_version === SCHEMA_VERSION && Array.isArray(m.datasets) && m.datasets.length > 0
+    ? { mode: 'direct', base: directBase(k), manifest: m }
+    : { mode: 'legacy', base: SOURCES[k].data, manifest: null, reason: error ?? `schema ${m?.schema_version ?? '?'}` };
+}
+
+const resolved = new Map<SourceKey, Promise<Resolved>>();
+/** Direct bundle when its manifest loads with the expected schema; otherwise the legacy dashboard files. */
+export function resolveSource(k: SourceKey): Promise<Resolved> {
+  if (!resolved.has(k)) {
+    resolved.set(k, getJson<Manifest>(directBase(k) + 'manifest.json').then((m) => pickResolved(k, m), (e: Error) => pickResolved(k, null, e.message)));
+  }
+  return resolved.get(k)!;
 }

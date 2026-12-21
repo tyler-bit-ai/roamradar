@@ -3,15 +3,16 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ActiveFilters, Card, Chip, Delta, Empty, FilterGroup, HelpModal, Insight, KpiCard, MultiSelect, Name, NetTag, Notice, Pager, Popover, Skeleton, ToggleGroup, useAsync, type Tag } from '../components/ui.tsx';
 import { Heatmap, LineTrend } from '../components/charts.tsx';
 import { Page } from '../components/Shell.tsx';
-import { diffKey, HEATMAP_DAYS, loadDomIndex, loadDomSnapshot, QUICK_DAYS, TREND_DAYS, unitPrice, type DomPayload, type DomRow, type DomSnapshot } from '../data/domestic.ts';
+import { diffKey, dominantLabel, HEATMAP_DAYS, KIND_LABEL, kindOf, loadDomIndex, loadDomSnapshot, QUICK_DAYS, totalGb, TREND_DAYS, unitPrice, type DataKind, type DomPayload, type DomRow, type DomSnapshot } from '../data/domestic.ts';
 import { SOURCES } from '../data/sources.ts';
 import { fmt, fmtDateTime, minBy, won } from '../lib/format.ts';
 import { siteStyle } from '../lib/palette.ts';
 import { downloadCsv } from '../lib/download.ts';
 
 const PAGE = 20;
-interface Filters { country: string; sites: Set<string>; days: string; quota: string; network: string; sort: string }
-const SORTS: [string, string][] = [['price', '최저가 낮은순'], ['days', '사용일수 낮은순'], ['unit_price', '가성비순 (₩/GB/일)'], ['site', '사이트명 순']];
+interface Filters { country: string; sites: Set<string>; days: string; kind: 'all' | DataKind; quota: string; network: string; sort: string }
+const SORTS: [string, string][] = [['price', '최저가 낮은순'], ['days', '사용일수 낮은순'], ['unit_price', '가성비순 (₩/GB)'], ['site', '사이트명 순']];
+const KINDS: DataKind[] = ['daily', 'total', 'unlimited_throttled', 'unlimited_full', 'unlimited'];
 const minRow = (rows: DomRow[]) => minBy(rows, (r) => r.lowest_price_krw);
 
 export default function DomesticEsim() {
@@ -21,21 +22,23 @@ export default function DomesticEsim() {
   const [compareId, setCompareId] = useState('');
   const primary = snaps.find((s) => s.run_id === (primaryId || index.data?.latest_run_id)) ?? snaps[0] ?? null;
   const compare = snaps.find((s) => s.run_id === compareId) ?? null;
-  const payload = useAsync(() => (primary ? loadDomSnapshot(primary) : Promise.resolve(null)), [primary?.run_id]);
-  const comparePayload = useAsync(() => (compare ? loadDomSnapshot(compare) : Promise.resolve(null)), [compare?.run_id]);
+  const I = index.data;
+  const direct = I?.mode === 'direct';
+  const payload = useAsync(() => (primary && I ? loadDomSnapshot(I, primary) : Promise.resolve(null)), [primary?.run_id, I]);
+  const comparePayload = useAsync(() => (compare && I ? loadDomSnapshot(I, compare) : Promise.resolve(null)), [compare?.run_id, I]);
 
   // All snapshots in the background for the trend chart and "vs previous" deltas (same as legacy).
   const [history, setHistory] = useState<{ snap: DomSnapshot; payload: DomPayload }[]>([]);
   useEffect(() => {
-    if (!snaps.length) return;
+    if (!snaps.length || !I) return;
     let alive = true;
-    Promise.allSettled(snaps.map(loadDomSnapshot)).then((res) => {
+    Promise.allSettled(snaps.map((s) => loadDomSnapshot(I, s))).then((res) => {
       if (!alive) return;
       setHistory(snaps.flatMap((snap, i) => (res[i].status === 'fulfilled' ? [{ snap, payload: (res[i] as PromiseFulfilledResult<DomPayload>).value }] : []))
         .sort((a, b) => a.snap.collected_at.localeCompare(b.snap.collected_at)));
     });
     return () => { alive = false; };
-  }, [snaps]);
+  }, [snaps, I]);
 
   const P = payload.data;
   const allSites = P?.filters.sites ?? [];
@@ -44,16 +47,16 @@ export default function DomesticEsim() {
   const sl = (s: string) => siteLabel.get(s) ?? s;
   const cname = (c: string) => countries.find(([k]) => k === c)?.[1] ?? c;
 
-  const F0 = (): Filters => ({ country: 'all', sites: new Set(), days: 'all', quota: 'all', network: 'all', sort: 'price' });
+  const F0 = (): Filters => ({ country: 'all', sites: new Set(), days: 'all', kind: 'all', quota: 'all', network: 'all', sort: 'price' });
   const [F, setF] = useState<Filters>(F0);
   const [page, setPage] = useState(1);
   const [help, setHelp] = useState(false);
   const upd = (p: Partial<Filters>) => { setF((f) => ({ ...f, ...p })); setPage(1); };
 
-  const matches = (r: DomRow, { country = true, days = true } = {}) =>
+  const matches = (r: DomRow, { country = true, days = true, quota = true } = {}) =>
     (!country || F.country === 'all' || r.country_code === F.country) && (!F.sites.size || F.sites.has(r.site))
-    && (!days || F.days === 'all' || String(r.days) === F.days) && (F.quota === 'all' || r.data_quota_label === F.quota)
-    && (F.network === 'all' || r.network_type === F.network);
+    && (!days || F.days === 'all' || String(r.days) === F.days) && (!quota || F.quota === 'all' || r.data_quota_label === F.quota)
+    && (F.kind === 'all' || kindOf(r) === F.kind) && (F.network === 'all' || r.network_type === F.network);
   const sortRows = (rows: DomRow[]) => {
     const s = [...rows];
     if (F.sort === 'days') s.sort((a, b) => a.days - b.days || (a.lowest_price_krw ?? 0) - (b.lowest_price_krw ?? 0));
@@ -64,25 +67,31 @@ export default function DomesticEsim() {
   };
   const rows = useMemo(() => sortRows((P?.comparison_rows ?? []).filter((r) => matches(r))), [P, F]); // eslint-disable-line react-hooks/exhaustive-deps
   const optionSum = (rs: DomRow[]) => rs.reduce((n, r) => n + (r.option_count ?? 1), 0);
+  // Prices are compared within one data condition ("매일 1GB", "총 5GB", "완전 무제한" ...): the quota filter's,
+  // else the condition with the widest country x day coverage. Legacy payloads keep the old mixed behaviour.
+  const cmpLabel = F.quota !== 'all' ? F.quota : direct ? dominantLabel((P?.comparison_rows ?? []).filter((r) => matches(r, { country: false, days: false, quota: false }))) : null;
+  const sameCond = (r: DomRow) => !cmpLabel || r.data_quota_label === cmpLabel;
+  const cmpNote = cmpLabel ? `${cmpLabel} 조건끼리 비교${F.quota === 'all' ? ' (가장 많이 겹치는 조건 자동 선택, 용량 필터로 변경)' : ''}` : '';
+  const stale = (I?.series ?? []).filter((x) => x.status === 'stale');
 
   /* ── deltas vs previous snapshot ── */
   const prevPayload = (() => { const i = history.findIndex((h) => h.snap.run_id === primary?.run_id); return i > 0 ? history[i - 1].payload : null; })();
   const deltaPct = (country: string | null) => {
     if (!prevPayload || !P) return null;
-    const pick = (p: DomPayload) => minRow(p.comparison_rows.filter((r) => (country ? matches(r, { country: false }) && r.country_code === country : matches(r))));
+    const pick = (p: DomPayload) => minRow(p.comparison_rows.filter((r) => sameCond(r) && (country ? matches(r, { country: false }) && r.country_code === country : matches(r))));
     const a = pick(P), b = pick(prevPayload);
     return a && b ? ((a.lowest_price_krw! - b.lowest_price_krw!) / b.lowest_price_krw!) * 100 : null;
   };
-  const best = minRow(rows);
+  const best = minRow(rows.filter(sameCond));
 
   /* ── trend ── */
   const [trendCountry, setTrendCountry] = useState('');
   const tc = trendCountry || (F.country !== 'all' ? F.country : countries[0]?.[0] ?? '');
   const [hidden, setHidden] = useState<Set<string>>(new Set());
-  const trendSeries = allSites.filter((s) => history.some((h) => minRow(h.payload.comparison_rows.filter((r) => r.country_code === tc && r.site === s && r.days === TREND_DAYS))));
+  const trendSeries = allSites.filter((s) => history.some((h) => minRow(h.payload.comparison_rows.filter((r) => r.country_code === tc && r.site === s && r.days === TREND_DAYS && sameCond(r)))));
   const trendData = history.map((h) => ({
     t: h.snap.collected_at,
-    ...Object.fromEntries(trendSeries.filter((s) => !hidden.has(s)).map((s) => [s, minRow(h.payload.comparison_rows.filter((r) => r.country_code === tc && r.site === s && r.days === TREND_DAYS))?.lowest_price_krw ?? null])),
+    ...Object.fromEntries(trendSeries.filter((s) => !hidden.has(s)).map((s) => [s, minRow(h.payload.comparison_rows.filter((r) => r.country_code === tc && r.site === s && r.days === TREND_DAYS && sameCond(r)))?.lowest_price_krw ?? null])),
   }));
   const lastBy = trendSeries.filter((s) => !hidden.has(s)).map((s) => {
     const pts = trendData.map((d) => (d as Record<string, unknown>)[s] as number | null).filter((v): v is number => v != null);
@@ -92,7 +101,7 @@ export default function DomesticEsim() {
   const drop = [...lastBy].map((x) => ({ ...x, p: (x.last! - x.first!) / x.first! })).sort((a, b) => a.p - b.p)[0];
 
   /* ── heatmap + vendors ── */
-  const heatBase = (P?.comparison_rows ?? []).filter((r) => matches(r, { country: false, days: false }));
+  const heatBase = (P?.comparison_rows ?? []).filter((r) => matches(r, { country: false, days: false }) && sameCond(r));
   const cells = new Map<string, DomRow | null>();
   for (const d of HEATMAP_DAYS) for (const [c] of countries) cells.set(`${c}|${d}`, minRow(heatBase.filter((r) => r.country_code === c && r.days === d)));
   const colMin = Object.fromEntries(HEATMAP_DAYS.map((d) => [d, Math.min(...countries.map(([c]) => cells.get(`${c}|${d}`)?.lowest_price_krw ?? Infinity))]));
@@ -100,8 +109,9 @@ export default function DomesticEsim() {
   let totalCells = 0;
   for (const r of cells.values()) if (r) { wins[r.site] = (wins[r.site] ?? 0) + 1; totalCells++; }
   const vendors = (F.sites.size ? allSites.filter((s) => F.sites.has(s)) : allSites).map((site) => {
-    const own = rows.filter((r) => r.site === site);
-    return { site, min: minRow(own), options: optionSum(own), wins: wins[site] ?? 0 };
+    const own = rows.filter((r) => r.site === site && sameCond(r));
+    const st = I?.series.find((x) => x.site === site);
+    return { site, min: minRow(own), options: optionSum(rows.filter((r) => r.site === site)), wins: wins[site] ?? 0, at: st?.collected_at ?? null, stale: st?.status === 'stale' };
   }).sort((a, b) => (a.min?.lowest_price_krw ?? Infinity) - (b.min?.lowest_price_krw ?? Infinity));
 
   /* ── Local vs Roaming ── */
@@ -139,6 +149,7 @@ export default function DomesticEsim() {
     ...(F.country !== 'all' ? [{ key: 'c', label: `국가 · ${cname(F.country)}`, clear: () => upd({ country: 'all' }) }] : []),
     ...(F.sites.size ? [{ key: 's', label: `사이트 · ${F.sites.size}/${allSites.length}`, clear: () => upd({ sites: new Set() }) }] : []),
     ...(F.days !== 'all' ? [{ key: 'd', label: `일수 · ${F.days}일`, clear: () => upd({ days: 'all' }) }] : []),
+    ...(F.kind !== 'all' ? [{ key: 'k', label: `유형 · ${KIND_LABEL[F.kind]}`, clear: () => upd({ kind: 'all' }) }] : []),
     ...(F.quota !== 'all' ? [{ key: 'q', label: `용량 · ${F.quota}`, clear: () => upd({ quota: 'all' }) }] : []),
     ...(F.network !== 'all' ? [{ key: 'n', label: `네트워크 · ${F.network}`, clear: () => upd({ network: 'all' }) }] : []),
   ];
@@ -166,9 +177,14 @@ export default function DomesticEsim() {
       </FilterGroup>
       <span className="wds-filterbar__divider" />
       <FilterGroup label="네트워크"><ToggleGroup label="네트워크" value={F.network} onChange={(v) => upd({ network: v })} options={[['all', '전체'], ...(P?.filters.network_types ?? []).map((t) => [t, t[0].toUpperCase() + t.slice(1)] as [string, string])]} /></FilterGroup>
+      {direct && <FilterGroup label="데이터 유형">
+        <select className="rr-select" aria-label="데이터 유형" value={F.kind} onChange={(e) => upd({ kind: e.target.value as Filters['kind'], quota: 'all' })}>
+          <option value="all">전체</option>{KINDS.filter((k) => (P?.comparison_rows ?? []).some((r) => kindOf(r) === k)).map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+        </select>
+      </FilterGroup>}
       <FilterGroup label="용량">
         <select className="rr-select" aria-label="용량" value={F.quota} onChange={(e) => upd({ quota: e.target.value })}>
-          <option value="all">전체</option>{(P?.filters.data_quota_labels ?? []).map((q) => <option key={q} value={q}>{q}</option>)}
+          <option value="all">{direct ? '자동 (비교 조건)' : '전체'}</option>{(P?.filters.data_quota_labels ?? []).filter((q) => F.kind === 'all' || (P?.comparison_rows ?? []).some((r) => r.data_quota_label === q && kindOf(r) === F.kind)).map((q) => <option key={q} value={q}>{q}</option>)}
         </select>
       </FilterGroup>
     </>
@@ -181,20 +197,21 @@ export default function DomesticEsim() {
       </select>}>
       <ActiveFilters tags={tags} onReset={() => { setF(F0()); setPage(1); }} result={<><b>{fmt(rows.length)}</b>개 비교 행 · 수집 {fmtDateTime(P?.summary.last_collected_at)}</>} />
       {err && <Notice>데이터 로드 실패: {err}</Notice>}
+      {stale.length > 0 && <Notice>수집 지연: {stale.map((x) => `${x.site_label ?? x.site} (이번 ${fmt(x.option_count)}개 / 직전 ${fmt(x.previous_count)}개)`).join(', ')}. 이번 수집이 크게 줄어 직전 수집 값을 대신 보여줍니다.</Notice>}
 
       <div className="kpi-grid">
-        <KpiCard label="지금 가장 저렴한 옵션" value={best ? won(best.lowest_price_krw) : loading ? '…' : '-'} color="blue"
+        <KpiCard label={cmpLabel ? `가장 저렴한 옵션 (${cmpLabel})` : '지금 가장 저렴한 옵션'} value={best ? won(best.lowest_price_krw) : loading ? '…' : '-'} color="blue"
           sub={best ? <>{best.country_name_ko} · {best.days}일 · {best.data_quota_label ?? '용량 정보 없음'} · {best.site_label} · {best.network_type}<br />직전 수집 대비 <Delta pct={deltaPct(null)} /></> : '조건에 맞는 옵션이 없어요'} />
         <KpiCard label="옵션 수" value={fmt(optionSum(rows))} color="amber" sub={`비교 행 ${fmt(rows.length)}개 · 전체 수집 ${fmt(P?.summary.record_count)}건`} />
         <KpiCard label="국가 · 사이트" value={`${new Set(rows.map((r) => r.country_code)).size} · ${new Set(rows.map((r) => r.site)).size}`} color="green" sub={allSites.map(sl).join(' · ')} />
         <KpiCard label="Local vs Roaming 비교" value={`${premValid.filter((p) => p.pct! > 0).length}/${premValid.length}개국`} color="purple" sub="Roaming이 더 비싼 국가 수 (같은 조건 평균)" />
       </div>
 
-      <Card eyebrow="Countries" title="국가별 최저가" sub="카드를 누르면 해당 국가로 필터링됩니다. 변동률은 직전 수집 대비 같은 조건 최저가 기준입니다.">
+      <Card eyebrow="Countries" title={cmpLabel ? `국가별 최저가 · ${cmpLabel}` : '국가별 최저가'} sub={`카드를 누르면 해당 국가로 필터링됩니다. 변동률은 직전 수집 대비 같은 조건 최저가 기준입니다.${cmpNote ? ` ${cmpNote}.` : ''}`}>
         {loading ? <Skeleton h={90} /> : (
           <div className="rr-ccards">
             {countries.map(([code, name]) => {
-              const m = minRow((P?.comparison_rows ?? []).filter((r) => matches(r, { country: false }) && r.country_code === code));
+              const m = minRow((P?.comparison_rows ?? []).filter((r) => matches(r, { country: false }) && sameCond(r) && r.country_code === code));
               return (
                 <button key={code} type="button" className={`rr-ccard${F.country !== 'all' && F.country !== code ? ' is-dim' : ''}`} aria-pressed={F.country === code}
                   onClick={() => { upd({ country: F.country === code ? 'all' : code }); setTrendCountry(code); }}>
@@ -210,7 +227,7 @@ export default function DomesticEsim() {
       </Card>
 
       <div className="two-col-grid">
-        <Card eyebrow="Trend" title={`사이트별 ${TREND_DAYS}일권 최저가 추이`} sub="수집 시점마다 사이트별 7일 상품 최저가입니다. 범례를 눌러 사이트를 켜고 끕니다."
+        <Card eyebrow="Trend" title={`사이트별 ${TREND_DAYS}일권 최저가 추이${cmpLabel ? ` · ${cmpLabel}` : ''}`} sub="수집 시점마다 사이트별 7일 상품 최저가입니다(같은 데이터 조건). 범례를 눌러 사이트를 켜고 끕니다."
           actions={<ToggleGroup value={tc} onChange={setTrendCountry} options={countries.map(([c, n]) => [c, n] as [string, string])} />}>
           {history.length < 2 ? (history.length ? <Empty>비교할 수집 이력이 부족합니다.</Empty> : <Skeleton h={280} />) : <>
             <div className="rr-legend" style={{ marginBottom: 8 }}>
@@ -226,18 +243,18 @@ export default function DomesticEsim() {
             <Insight>{cheapest ? <>{cname(tc)} {TREND_DAYS}일 기준 최근 수집 최저가는 <b>{sl(cheapest.s)} {won(cheapest.last)}</b>.{drop && drop.p < 0 ? <> 첫 수집 대비 가장 많이 내린 곳은 <b>{sl(drop.s)} ({Math.round(drop.p * 100)}%)</b>입니다.</> : null}</> : null}</Insight>
           </>}
         </Card>
-        <Card eyebrow="Value" title="가성비 Top 10 (₩/GB/일)" sub="무제한은 100GB로 계산합니다. 용량 정보가 없는 옵션은 제외됩니다.">
+        <Card eyebrow="Value" title="가성비 Top 10 (₩/GB)" sub={direct ? '기간 전체에 받는 고속 데이터 1GB당 가격입니다. 매일 제공형은 일 제공량 × 일수로 계산하고, 무제한 상품은 용량을 알 수 없어 제외합니다.' : '기존 대시보드 데이터는 매일/총량 구분이 없어 가성비를 계산하지 않습니다.'}>
           <div className="overflow-x-auto">
             <table className="content-table market-table content-table--tight">
-              <thead><tr><th>#</th><th>국가</th><th>사이트</th><th>일수 · 데이터</th><th>망</th><th className="is-num">최저가</th><th className="is-num">₩/GB/일</th></tr></thead>
+              <thead><tr><th>#</th><th>국가</th><th>사이트</th><th>일수 · 데이터</th><th>망</th><th className="is-num">최저가</th><th className="is-num">₩/GB</th></tr></thead>
               <tbody>
                 {valued.length ? valued.map(({ r, u }, i) => (
                   <tr key={diffKey(r)}>
                     <td><span className="rr-rank__no" style={i < 3 ? { background: 'var(--accent-soft)', color: 'var(--wds-blue)' } : undefined}>{i + 1}</span></td>
                     <td className="nw">{r.country_name_ko}</td><td className="nw"><Name c={siteStyle(r.site).c}>{r.site_label}</Name></td>
-                    <td className="nw">{r.days}일 · {r.data_quota_label ?? '-'}</td><td><NetTag n={r.network_type} /></td>
+                    <td className="nw">{r.days}일 · {r.data_quota_label ?? '-'}<div className="rr-sub">총 {+(totalGb(r) ?? 0).toFixed(1)}GB</div></td><td><NetTag n={r.network_type} /></td>
                     <td className="is-num">{won(r.lowest_price_krw)}</td>
-                    <td className="is-num"><span className="rr-ubar"><i style={{ '--w': `${Math.max(8, u! / valued.at(-1)!.u! * 100)}%`, '--c': u! <= valued[0].u! * 1.15 ? 'var(--s3)' : 'var(--s1)' } as CSSProperties} /><b>{u!.toFixed(1)}</b></span></td>
+                    <td className="is-num"><span className="rr-ubar"><i style={{ '--w': `${Math.max(8, u! / valued.at(-1)!.u! * 100)}%`, '--c': u! <= valued[0].u! * 1.15 ? 'var(--s3)' : 'var(--s1)' } as CSSProperties} /><b>{fmt(u)}</b></span></td>
                   </tr>
                 )) : <tr><td colSpan={7}><Empty>가성비 계산 가능한 데이터가 없습니다.</Empty></td></tr>}
               </tbody>
@@ -246,7 +263,7 @@ export default function DomesticEsim() {
         </Card>
       </div>
 
-      <Card eyebrow="Heatmap" title="국가 × 사용일수 최저가 (총액 KRW)" sub="열(일수)마다 색을 비교합니다. 초록 테두리는 해당 일수 최저가, 셀을 누르면 국가·일수 필터가 적용됩니다.">
+      <Card eyebrow="Heatmap" title={`국가 × 사용일수 최저가 (총액 KRW)${cmpLabel ? ` · ${cmpLabel}` : ''}`} sub={`열(일수)마다 색을 비교합니다. 초록 테두리는 해당 일수 최저가, 셀을 누르면 국가·일수 필터가 적용됩니다.${cmpNote ? ` ${cmpNote}.` : ''}`}>
         {loading ? <Skeleton /> : <Heatmap rows={countries.map(([c, n]) => ({ key: c, label: <>{n} <span className="muted-label">{c}</span></> }))} cols={HEATMAP_DAYS.map((d) => ({ key: String(d), label: `${d}일` }))}
           cell={(c, d) => {
             const r = cells.get(`${c}|${d}`); if (!r) return null;
@@ -268,7 +285,7 @@ export default function DomesticEsim() {
                   <div style={{ minWidth: 0 }}>
                     <div className="rr-rank__name"><Name c={siteStyle(v.site).c}>{sl(v.site)}</Name></div>
                     <div className="rr-bar"><i style={{ width: `${totalCells ? v.wins / totalCells * 100 : 0}%`, background: siteStyle(v.site).c }} /></div>
-                    <div className="rr-rank__sub">최저가 보유 {v.wins}/{totalCells}칸 · 옵션 {fmt(v.options)}개</div>
+                    <div className="rr-rank__sub">최저가 보유 {v.wins}/{totalCells}칸 · 옵션 {fmt(v.options)}개{v.at ? ` · 수집 ${fmtDateTime(v.at)}` : ''}{v.stale ? <span className="wds-badge wds-badge--red" style={{ marginLeft: 6 }}>수집 지연</span> : null}</div>
                   </div>
                   <div className="rr-rank__val">{won(v.min?.lowest_price_krw)}<small>전체 최저가</small></div>
                 </li>
@@ -347,7 +364,9 @@ export default function DomesticEsim() {
         <h3>필터</h3><p>상단 필터바는 모든 섹션에 공통 적용됩니다. 국가 카드나 히트맵 셀을 눌러도 필터가 적용됩니다.</p>
         <h3>시점</h3><p>우측 상단에서 기준 시점을, “시점 비교” 카드에서 비교 시점을 고릅니다. 국가 카드와 최저가 KPI의 변동률은 직전 수집 시점 대비입니다.</p>
         <h3>Local vs Roaming</h3><p>같은 사이트·일수·용량의 Local/Roaming 가격이 모두 있는 조건만 모아 평균가를 비교합니다. +면 Roaming이 비싸므로 Local이 유리합니다.</p>
-        <h3>가성비</h3><p>최저가 ÷ 용량(GB) ÷ 일수입니다. 무제한은 100GB로 가정하며, 용량 정보가 없는 옵션은 계산에서 제외됩니다.</p>
+        <h3>데이터 조건</h3><p>"매일 2GB"(하루 2GB, 이후 저속)와 "총 2GB"(기간 전체 2GB)는 다른 상품입니다. 최저가·국가 카드·히트맵·추이·벤더 경쟁력은 한 가지 데이터 조건 안에서만 비교하며, 용량 필터를 고르지 않으면 국가·일수 조합이 가장 많이 겹치는 조건을 자동으로 씁니다. "무제한(조건 미표기)"은 판매 페이지에 속도 제한 조건이 없는 무제한 상품입니다.</p>
+        <h3>가성비</h3><p>최저가 ÷ 기간 전체 고속 데이터(GB)입니다. 매일 제공형은 일 제공량 × 일수로 계산합니다. 무제한 상품은 용량을 알 수 없어 제외합니다(이전의 "무제한 = 100GB" 가정은 쓰지 않습니다).</p>
+        <h3>수집 지연</h3><p>어떤 사이트의 이번 수집 옵션 수가 직전의 절반 아래로 줄면(차단·페이지 변경 등) 그 사이트는 직전 수집 값을 대신 보여주고 "수집 지연"으로 표시합니다.</p>
         <h3>원본 링크</h3><p>“열기 ↗”는 해당 조건을 수집한 판매 페이지입니다. 같은 페이지에 여러 옵션이 있을 수 있습니다.</p>
       </HelpModal>
     </Page>

@@ -5,20 +5,34 @@ import { AreaTrend, axisKo, LineTrend } from '../components/charts.tsx';
 import { Page } from '../components/Shell.tsx';
 import { loadArrivals } from '../data/arrivals.ts';
 import { loadDomIndex, loadDomLatest } from '../data/domestic.ts';
-import { buildGroups, marketBase } from '../data/market.ts';
-import { getJson, SOURCES } from '../data/sources.ts';
+import { loadMarket, MARKETS, specLabel, type MarketSource } from '../data/market.ts';
+import { resolveSource, SOURCES, type SourceKey } from '../data/sources.ts';
 import { fetchFx } from '../lib/fx.ts';
 import { daysSince, fmt, fmtDateTime, pct, period, won } from '../lib/format.ts';
 import { siteStyle } from '../lib/palette.ts';
 
-type History = Record<string, Record<string, [number, number]>>;
+
+/** Most-sampled KR spec at the latest collection: its median and sample count (direct bundle only). */
+function repSpec(m: MarketSource | null) {
+  const d = Object.keys(m?.byDate ?? {}).sort().at(-1);
+  if (!m || !d) return null;
+  const top = Object.entries(m.byDate[d].spec).filter(([k, [, n]]) => k.startsWith('kr|') && n >= 5).sort((a, b) => b[1][1] - a[1][1])[0];
+  return top ? { key: top[0], med: top[1][0], n: top[1][1], date: d } : null;
+}
+function sktShare(m: MarketSource | null) {
+  const d = Object.keys(m?.byDate ?? {}).sort().at(-1);
+  const c = d ? m!.byDate[d].carrier?.kr : null;
+  if (!c || !c._total) return null;
+  const named = (c.skt ?? 0) + (c.kt ?? 0) + (c.lgu ?? 0);
+  return { skt: (c.skt ?? 0) / c._total, named: named / c._total, n: c._total, date: d! };
+}
 
 export default function Overview() {
   const arrivals = useAsync(() => loadArrivals('short'), []);
-  const jpIdx = useAsync(() => getJson<Record<string, any>>(marketBase('jp') + 'index.json'), []);
-  const usIdx = useAsync(() => getJson<Record<string, any>>(marketBase('us') + 'index.json'), []);
-  const jpHist = useAsync(() => getJson<History>(marketBase('jp') + 'history.json'), []);
-  const usHist = useAsync(() => getJson<History>(marketBase('us') + 'history.json'), []);
+  const jpM = useAsync(() => loadMarket(MARKETS.jp), []);
+  const usM = useAsync(() => loadMarket(MARKETS.us), []);
+  const modes = useAsync(() => Promise.all((['arrivals', 'jp', 'us', 'domestic'] as SourceKey[]).map((k) => resolveSource(k).then((r) => [k, r.mode] as const))).then((e) => Object.fromEntries(e) as Record<SourceKey, 'direct' | 'legacy'>), []);
+  const jpHist = { data: jpM.data?.trend ?? null, loading: jpM.loading }, usHist = { data: usM.data?.trend ?? null, loading: usM.loading };
   const jpy = useAsync(() => fetchFx('JPY'), []);
   const usd = useAsync(() => fetchFx('USD'), []);
   const domIdx = useAsync(loadDomIndex, []);
@@ -42,18 +56,20 @@ export default function Overview() {
   const esimTrend = dates.map((d) => ({ d, ...Object.fromEntries(series.map((s) => [s.key, s.h![d] ? Math.round(s.h![d][0] * s.rate!) : null])) }));
   const latestMed = (s: (typeof series)[number] | undefined) => { if (!s) return null; const k = Object.keys(s.h!).sort().at(-1)!; return { krw: Math.round(s.h![k][0] * s.rate!), local: s.h![k][0], n: s.h![k][1], date: k }; };
   const jpLatest = latestMed(series.find((s) => s.key === 'amazon_jp')), usLatest = latestMed(series.find((s) => s.key === 'amazon_us'));
+  const jpRep = repSpec(jpM.data), usRep = repSpec(usM.data);
+  const skt = sktShare(jpM.data);
 
   /* domestic */
   const D = dom.data;
   const cheapestCountry = D ? [...D.country_summary].sort((a, b) => a.lowest_price_krw - b.lowest_price_krw)[0] : null;
 
   /* freshness */
-  const latestCrawl = (idx: Record<string, any> | null, site: string) => (idx ? buildGroups(idx, site)[0]?.crawledAt ?? null : null);
+  const latestCrawl = (m: MarketSource | null) => m?.groups[0]?.crawledAt ?? null;
   const sources = [
-    { name: '방한 외국인 입국 (kresident)', dir: 'Inbound', path: '/arrivals', legacy: SOURCES.arrivals.legacy, cadence: '월 1회 (20~31일)', at: A?.metadata.generatedAt ?? null, warnDays: 40, err: arrivals.error },
-    { name: '일본 마켓 eSIM', dir: 'Inbound', path: '/market/jp', legacy: SOURCES.jp.legacy, cadence: '격주 월요일', at: latestCrawl(jpIdx.data, 'amazon_jp'), warnDays: 16, err: jpIdx.error },
-    { name: '미국 마켓 eSIM', dir: 'Inbound', path: '/market/us', legacy: SOURCES.us.legacy, cadence: '격주 월요일', at: latestCrawl(usIdx.data, 'amazon_us'), warnDays: 16, err: usIdx.error },
-    { name: '국내 판매 해외 eSIM', dir: 'Outbound', path: '/domestic', legacy: SOURCES.domestic.legacy, cadence: '매주 월요일', at: domIdx.data?.generated_at ?? null, warnDays: 9, err: domIdx.error },
+    { name: '방한 외국인 입국 (kresident)', dir: 'Inbound', path: '/arrivals', legacy: SOURCES.arrivals.legacy, cadence: '월 1회 (20~31일)', at: A?.metadata.generatedAt ?? null, warnDays: 40, err: arrivals.error, key: 'arrivals' as SourceKey },
+    { name: '일본 마켓 eSIM', dir: 'Inbound', path: '/market/jp', legacy: SOURCES.jp.legacy, cadence: '격주 월요일', at: latestCrawl(jpM.data), warnDays: 16, err: jpM.error, key: 'jp' as SourceKey },
+    { name: '미국 마켓 eSIM', dir: 'Inbound', path: '/market/us', legacy: SOURCES.us.legacy, cadence: '격주 월요일', at: latestCrawl(usM.data), warnDays: 16, err: usM.error, key: 'us' as SourceKey },
+    { name: '국내 판매 해외 eSIM', dir: 'Outbound', path: '/domestic', legacy: SOURCES.domestic.legacy, cadence: '매주 월요일', at: domIdx.data?.generated_at ?? null, warnDays: 9, err: domIdx.error, key: 'domestic' as SourceKey },
   ];
 
   return (
@@ -62,8 +78,11 @@ export default function Overview() {
         <KpiCard label={`최근월 방한 단기 입국자${last ? ` (${period(last.p)})` : ''}`} value={last ? fmt(last.v) : '…'} color="amber"
           sub={yoy != null ? `전년동월 대비 ${yoy >= 0 ? '+' : ''}${(yoy * 100).toFixed(1)}%` : undefined}
           trend={mom == null ? undefined : mom >= 0 ? 'up' : 'down'} trendValue={mom == null ? undefined : `전월 대비 ${mom >= 0 ? '+' : ''}${(mom * 100).toFixed(1)}%`} />
-        <KpiCard label="일본 Amazon · 한국행 eSIM 중앙가" value={jpLatest ? won(jpLatest.krw) : '…'} color="red" sub={jpLatest ? `¥${fmt(jpLatest.local)} · 표본 ${jpLatest.n}개 · ${jpLatest.date}` : undefined} />
-        <KpiCard label="미국 Amazon · 한국행 eSIM 중앙가" value={usLatest ? won(usLatest.krw) : '…'} color="blue" sub={usLatest ? `$${usLatest.local.toFixed(2)} · 표본 ${usLatest.n}개 · ${usLatest.date}` : undefined} />
+        {jpRep && jpy.data?.rate ? <KpiCard label={`일본 마켓 · 한국행 ${specLabel(jpRep.key)} 중앙가`} value={won(jpRep.med * jpy.data.rate)} color="red" sub={`¥${fmt(jpRep.med)} · 표본 ${jpRep.n}개 · ${jpRep.date} · 상품이 가장 많은 조건`} />
+          : <KpiCard label="일본 Amazon · 한국행 eSIM 중앙가" value={jpLatest ? won(jpLatest.krw) : '…'} color="red" sub={jpLatest ? `¥${fmt(jpLatest.local)} · 표본 ${jpLatest.n}개 · ${jpLatest.date}` : undefined} />}
+        {usRep && usd.data?.rate ? <KpiCard label={`미국 마켓 · 한국행 ${specLabel(usRep.key)} 중앙가`} value={won(usRep.med * usd.data.rate)} color="blue" sub={`$${usRep.med.toFixed(2)} · 표본 ${usRep.n}개 · ${usRep.date} · 상품이 가장 많은 조건`} />
+          : <KpiCard label="미국 Amazon · 한국행 eSIM 중앙가" value={usLatest ? won(usLatest.krw) : '…'} color="blue" sub={usLatest ? `$${usLatest.local.toFixed(2)} · 표본 ${usLatest.n}개 · ${usLatest.date}` : undefined} />}
+        {skt && <KpiCard label="일본 마켓 한국행 상품 · SKT망 비중" value={pct(skt.skt, 0)} color="purple" sub={`통신사 명시 상품 ${pct(skt.named, 0)} · 전체 ${fmt(skt.n)}개 · ${skt.date}`} />}
         <KpiCard label="국내 판매 해외 eSIM 최저가" value={cheapestCountry ? won(cheapestCountry.lowest_price_krw) : '…'} color="green"
           sub={cheapestCountry ? `${cheapestCountry.country_name_ko} · 옵션 ${fmt(cheapestCountry.option_count)}개 · ${D!.summary.site_count}개 사이트` : undefined} />
       </div>
@@ -105,10 +124,10 @@ export default function Overview() {
         ) : <Empty>{dom.error}</Empty>}
       </Card>
 
-      <Card eyebrow="Data sources" title="데이터 수집 현황" sub="각 수집 파이프라인은 기존 저장소에서 그대로 운영되며, RoamRadar는 공개된 결과 파일만 읽습니다.">
+      <Card eyebrow="Data sources" title="데이터 수집 현황" sub="수집기는 RoamRadar로 데이터를 직접 보내고(직접 수신), 전환 기간에는 기존 대시보드도 함께 갱신합니다. 직접 수신 데이터가 없으면 기존 대시보드 파일을 읽습니다.">
         <div className="overflow-x-auto">
           <table className="content-table rr-source-table">
-            <thead><tr><th>소스</th><th>방향</th><th>수집 주기</th><th>최근 수집</th><th>상태</th><th /></tr></thead>
+            <thead><tr><th>소스</th><th>방향</th><th>수집 주기</th><th>최근 수집</th><th>데이터 경로</th><th>상태</th><th /></tr></thead>
             <tbody>
               {sources.map((s) => {
                 const age = daysSince(s.at);
@@ -119,6 +138,7 @@ export default function Overview() {
                     <td><span className={`scope-badge scope-badge--${s.dir.toLowerCase()}`}><span className="scope-badge__dot" />{s.dir}</span></td>
                     <td className="nw">{s.cadence}</td>
                     <td className="nw">{fmtDateTime(s.at)}</td>
+                    <td className="nw">{modes.data ? (modes.data[s.key] === 'direct' ? <span className="wds-badge wds-badge--green" title="수집기가 RoamRadar 저장소로 직접 보낸 데이터">직접 수신</span> : <span className="wds-badge wds-badge--gray" title="기존 대시보드가 게시한 파일을 읽는 중 (전환 기간 대체 경로)">기존 대시보드</span>) : '…'}</td>
                     <td><span className={`rr-status ${st[0]}`}><i />{st[1]}</span></td>
                     <td className="nw"><a className="action-link" href={s.legacy} target="_blank" rel="noopener noreferrer">원본 ↗</a></td>
                   </tr>

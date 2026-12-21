@@ -3,28 +3,22 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Card, Chip, Delta, Empty, FilterGroup, HelpModal, Insight, KpiCard, MultiSelect, Name, NetTag, Notice, Pager, Popover, Skeleton, ToggleGroup, ActiveFilters, useAsync, type Tag } from '../components/ui.tsx';
 import { Heatmap, LineTrend } from '../components/charts.tsx';
 import { Page } from '../components/Shell.tsx';
-import { buildGroups, cellMap, computeDiff, MARKETS, marketBase, normalize, parseJsonl, premium, resolveDataPath, vendorStats, withKrw, type DiffEntry, type Group, type Listing, type MarketConfig, type MarketKey } from '../data/market.ts';
-import { getJson, getText, SOURCES } from '../data/sources.ts';
+import { cellMap, computeDiff, dataLabel, loadMarket, MARKETS, premium, specLabel, vendorStats, withKrw, type DiffEntry, type Listing, type MarketKey } from '../data/market.ts';
+import { KIND_LABEL, type DataKind } from '../data/domestic.ts';
+import { SOURCES } from '../data/sources.ts';
 import { fetchFx, fxLabel } from '../lib/fx.ts';
 import { countBy, fmt, fmtDateTime, med, minBy, pct, topic, won } from '../lib/format.ts';
 import { countryColor, seriesColor, siteStyle } from '../lib/palette.ts';
 import { downloadCsv } from '../lib/download.ts';
 
 const PAGE = 15, DIFF_STEP = 30;
-type Raw = Record<string, any>;
-type History = Record<string, Record<string, [number, number]>>;
 
-/* ── loading (module-level caches survive page switches) ── */
-const runCache = new Map<string, Promise<Listing[]>>();
-function loadRun(cfg: MarketConfig, rec: { site: string; country: string; jsonl: string }): Promise<Listing[]> {
-  const url = resolveDataPath(marketBase(cfg.key), rec.jsonl, `sites/${rec.site}/${rec.country}/latest.jsonl`);
-  if (!runCache.has(url)) runCache.set(url, getText(url).then((t) => parseJsonl(t).flatMap((raw) => normalize(cfg, raw, rec) ?? [])));
-  return runCache.get(url)!;
-}
-const loadGroup = (cfg: MarketConfig, g: Group) => Promise.all([...g.recs.values()].map((r) => loadRun(cfg, r))).then((l) => l.flat());
-
-interface Filters { country: Set<string>; vendor: Set<string>; per: Set<string>; net: string; gen: string; data: string; carrier: string; pmin: number | null; pmax: number | null; q: string; sort: string; guard: boolean }
-const F0 = (): Filters => ({ country: new Set(), vendor: new Set(), per: new Set(), net: '', gen: '', data: '', carrier: '', pmin: null, pmax: null, q: '', sort: 'unit', guard: true });
+interface Filters { country: Set<string>; vendor: Set<string>; per: Set<string>; net: string; gen: string; data: string; kind: '' | DataKind; phone: '' | 'yes' | 'no'; scope: '' | 'single'; carrier: string; pmin: number | null; pmax: number | null; q: string; sort: string; guard: boolean }
+// Multi-country plans are left out by default: their price covers other destinations too.
+const F0 = (): Filters => ({ country: new Set(), vendor: new Set(), per: new Set(), net: '', gen: '', data: '', kind: '', phone: '', scope: 'single', carrier: '', pmin: null, pmax: null, q: '', sort: 'unit', guard: true });
+const KIND_ORDER: DataKind[] = ['unlimited_full', 'unlimited', 'unlimited_throttled', 'daily', 'total'];
+const CARRIER_NONE = 'none';
+const salesWeight = (r: Listing) => r.monthlySold || r.reviewCount || 0;
 
 const SORTS: { key: string; label: string; only?: MarketKey; fn: (a: Listing, b: Listing) => number }[] = [
   { key: 'unit', label: '1일당 낮은순 (가성비)', fn: (a, b) => (a.unit ?? 1e12) - (b.unit ?? 1e12) },
@@ -46,13 +40,14 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const countryCodes = cfg.countries.map(([c]) => c);
 
   const fx = useAsync(() => fetchFx(cfg.currency), [cfg.currency]);
-  const index = useAsync(() => getJson<Raw>(marketBase(market) + 'index.json').then((i) => buildGroups(i, Object.keys(cfg.sites)[0])), [market]);
-  const history = useAsync(() => getJson<History>(marketBase(market) + 'history.json').catch(() => ({} as History)), [market]);
-  const groups = index.data ?? [];
+  const src = useAsync(() => loadMarket(cfg), [market]);
+  const S = src.data;
+  const direct = S?.mode === 'direct';
+  const groups = S?.groups ?? [];
 
   const [datasetId, setDatasetId] = useState('latest');
   const cur = groups.find((g) => g.id === datasetId) ?? groups[0] ?? null;
-  const items = useAsync(() => (cur ? loadGroup(cfg, cur) : Promise.resolve([])), [cur?.id, market, groups.length]);
+  const items = useAsync(() => (cur && S ? S.load(cur) : Promise.resolve([])), [cur?.id, market, S]);
   const rate = fx.data && !fx.data.unavailable ? fx.data.rate : null;
   const all = useMemo(() => withKrw(items.data ?? [], rate), [items.data, rate]);
 
@@ -68,20 +63,29 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
       && (skip === 'vendor' || !F.vendor.size || F.vendor.has(r.vendor))
       && (skip === 'per' || !F.per.size || (r.per != null && F.per.has(r.per)))
       && (!cfg.minPriceGuard || !F.guard || r.price >= cfg.minPriceGuard)
-      && (!F.net || r.net === F.net) && (!F.gen || r.gen === F.gen) && (!F.data || r.dataAmount === F.data)
+      && (!F.net || r.net === F.net) && (!F.gen || r.gen === F.gen) && (!F.data || dataLabel(r) === F.data)
+      && (!F.kind || r.dataKind === F.kind) && (!F.phone || r.phone === (F.phone === 'yes'))
+      && (!F.scope || r.scope == null || r.scope === 'single')
       && (!F.carrier || (F.carrier === 'any' ? r.carriers.length > 0 : r.carriers.includes(F.carrier)))
       && (F.pmin == null || r.price >= F.pmin) && (F.pmax == null || r.price <= F.pmax)
       && (!q || [r.title, r.seller, r.brand, r.sellerBadge].join(' ').toLowerCase().includes(q));
   };
   const rows = useMemo(() => all.filter((r) => pass(r)), [all, F]); // eslint-disable-line react-hooks/exhaustive-deps
-  const rowsSkip = (k: string) => all.filter((r) => pass(r, k));
+  // Price comparisons (KPI, country cards, heatmap, competition, Top 10) use one data type at a time:
+  // the filter's, else the most common one. Listings whose option price is unresolved never set a minimum.
+  const kindCounts = countBy(rows.filter((r) => r.dataKind !== 'unknown'), (r) => r.dataKind);
+  const cmpKind: DataKind | '' = F.kind || (direct ? KIND_ORDER.filter((k) => kindCounts[k]).sort((a, b) => kindCounts[b] - kindCounts[a])[0] ?? '' : '');
+  const comparable = (r: Listing) => (!cmpKind || r.dataKind === cmpKind) && r.priceBasis !== 'unresolved';
+  const cmpRows = rows.filter(comparable);
+  const cmpNote = cmpKind ? `${KIND_LABEL[cmpKind]} 상품끼리 비교${F.kind ? '' : ' (가장 많은 유형 자동 선택)'}` : '';
+  const rowsSkip = (k: string) => all.filter((r) => pass(r, k) && comparable(r));
   const shownCountries = countryCodes.filter((c) => !F.country.size || F.country.has(c));
 
   /* ── hero / KPI ── */
   const heroPer = cfg.per.map(([l]) => l).find((l) => F.per.has(l)) ?? '3일';
-  const heroRows = cfg.heroMode === 'per' ? rows.filter((r) => r.per === heroPer && r.priceKrw != null) : rows;
-  const best = cfg.heroMode === 'per' ? minBy(heroRows, (r) => r.priceKrw) : minBy(rows, (r) => r.unit);
-  const heroMed = cfg.heroMode === 'per' ? med(heroRows.map((r) => r.priceKrw!)) : med(rows.map((r) => r.unit).filter((v): v is number => v != null));
+  const heroRows = cfg.heroMode === 'per' ? cmpRows.filter((r) => r.per === heroPer && r.priceKrw != null) : cmpRows;
+  const best = cfg.heroMode === 'per' ? minBy(heroRows, (r) => r.priceKrw) : minBy(cmpRows, (r) => r.unit);
+  const heroMed = cfg.heroMode === 'per' ? med(heroRows.map((r) => r.priceKrw!)) : med(cmpRows.map((r) => r.unit).filter((v): v is number => v != null));
   const g5 = rows.length ? rows.filter((r) => r.gen === '5g_capable').length / rows.length : 0;
 
   /* ── trend ── */
@@ -89,7 +93,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const [trendSite, setTrendSite] = useState(sites[0]);
   const [off, setOff] = useState<Set<string>>(new Set());
   const hkey = (c: string, site = trendSite) => (cfg.trendBySite ? `${site}|${c}` : c);
-  const H = history.data ?? {};
+  const H = S?.trend ?? {};
   const trendCountries = shownCountries.filter((c) => H[hkey(c)] && Object.keys(H[hkey(c)]).length >= (cfg.trendBySite ? 1 : 2));
   const trendDates = [...new Set(trendCountries.flatMap((c) => Object.keys(H[hkey(c)])))].sort();
   const trendData = trendDates.map((d) => ({ d, ...Object.fromEntries(trendCountries.filter((c) => !off.has(c)).map((c) => [c, H[hkey(c)][d]?.[0] ?? null])) }));
@@ -107,11 +111,11 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
 
   /* ── heatmap ── */
   const [hm, setHm] = useState<'min' | 'med'>('min');
-  const cm = useMemo(() => cellMap(all.filter((r) => pass(r, 'per'))), [all, F]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cm = useMemo(() => cellMap(all.filter((r) => pass(r, 'per') && comparable(r))), [all, F, cmpKind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ── premium ── */
   const [premOpen, setPremOpen] = useState('');
-  const prem = shownCountries.map((c) => premium(cfg, rows, c));
+  const prem = shownCountries.map((c) => premium(cfg, cmpRows, c));
   const premOk = prem.filter((p) => !p.na);
   const premMax = Math.max(30, ...premOk.map((p) => Math.abs(p.pct)));
 
@@ -119,7 +123,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const diffOpts = cur ? groups.filter((g) => g.id !== 'latest' && g.date < cur.date && [...g.recs.keys()].some((k) => cur.recs.has(k))) : [];
   const [diffBaseId, setDiffBaseId] = useState('');
   const diffBase = diffOpts.find((g) => g.id === diffBaseId) ?? diffOpts[0] ?? null;
-  const baseItems = useAsync(() => (diffBase ? loadGroup(cfg, diffBase) : Promise.resolve(null)), [diffBase?.id, market]);
+  const baseItems = useAsync(() => (diffBase && S ? S.load(diffBase) : Promise.resolve(null)), [diffBase?.id, market, S]);
   const [diffTab, setDiffTab] = useState<'all' | DiffEntry['type']>('all');
   const [diffLimit, setDiffLimit] = useState(DIFF_STEP);
   const diff = useMemo(() => {
@@ -142,13 +146,13 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const sorted = useMemo(() => [...rows].sort(sortFn), [rows, sortFn]);
   const pages = Math.max(1, Math.ceil(sorted.length / PAGE));
   const pg = Math.min(page, pages);
-  const top10 = rows.filter((r) => r.unit != null).sort((a, b) => a.unit! - b.unit!).slice(0, 10);
+  const top10 = cmpRows.filter((r) => r.unit != null).sort((a, b) => a.unit! - b.unit!).slice(0, 10);
   const topMax = Math.max(1, ...top10.map((r) => r.unit!));
   const carrierText = (r: Listing) => (cfg.carriers[r.country] || []).filter(([c]) => r.carriers.includes(c)).map(([, l]) => l).join(', ');
 
   const exportCsv = () => {
-    const head = ['site', 'country', 'title', cfg.priceField, 'price_krw', 'unit_price_krw', 'usage_validity', 'activation_validity', 'data_amount', 'network_type', 'network_generation', 'carrier_support_local', 'review_count', 'monthly_sold_count', 'is_bestseller', 'bestseller_rank', 'seller_badge', 'search_position', 'seller', 'brand', 'asin', 'site_product_id', 'product_url'];
-    downloadCsv(`roamradar_${market}_esim_${cur?.date ?? 'data'}.csv`, head, sorted.map((r) => [r.site, r.country, r.title, r.price, r.priceKrw, r.unit, r.usage, r.activation, r.dataAmount, r.net, r.gen, carrierText(r), r.reviewCount, r.monthlySold, r.isBestseller, r.bestsellerRank, r.sellerBadge, r.searchPosition, r.seller, r.brand, r.asin, r.siteProductId, r.url]));
+    const head = ['site', 'country', 'title', cfg.priceField, 'price_krw', 'unit_price_krw', 'usage_validity', 'activation_validity', 'data_amount', 'data_kind', 'data_label', 'spec_key', 'has_phone_number', 'plan_scope', 'price_basis', 'network_type', 'network_generation', 'carrier_support_local', 'review_count', 'monthly_sold_count', 'is_bestseller', 'bestseller_rank', 'seller_badge', 'search_position', 'seller', 'brand', 'asin', 'site_product_id', 'product_url'];
+    downloadCsv(`roamradar_${market}_esim_${cur?.date ?? 'data'}.csv`, head, sorted.map((r) => [r.site, r.country, r.title, r.price, r.priceKrw, r.unit, r.usage, r.activation, r.dataAmount, r.dataKind, dataLabel(r), r.specKey, r.phone, r.scope, r.priceBasis, r.net, r.gen, carrierText(r), r.reviewCount, r.monthlySold, r.isBestseller, r.bestsellerRank, r.sellerBadge, r.searchPosition, r.seller, r.brand, r.asin, r.siteProductId, r.url]));
   };
 
   /* ── filter options ── */
@@ -157,7 +161,8 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
     ? sites.map((s) => cfg.sites[s].n)
     : [...new Set([...Object.keys(vendorCounts).sort((a, b) => vendorCounts[b] - vendorCounts[a]).slice(0, 8), ...F.vendor])];
   const countryCounts = countBy(rowsSkip('country'), (r) => r.country);
-  const dataOpts = Object.entries(countBy(all.filter((r) => r.dataAmount), (r) => r.dataAmount!)).sort((a, b) => b[1] - a[1]).slice(0, 14);
+  const dataOpts = Object.entries(countBy(all.filter((r) => dataLabel(r) !== '-'), (r) => dataLabel(r))).sort((a, b) => b[1] - a[1]).slice(0, 14);
+  const kindOpts = KIND_ORDER.map((k) => [k, countBy(rowsSkip('kind'), (r) => r.dataKind)[k] ?? 0] as const).filter(([, n]) => n);
   const carrierOpts = F.country.size === 1 ? cfg.carriers[[...F.country][0]] ?? [] : [];
   const vendorColor = (name: string) => {
     const site = sites.find((s) => cfg.sites[s].n === name);
@@ -171,15 +176,76 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
     ...(F.net ? [{ key: 'net', label: F.net === 'local' ? 'Local' : 'Roaming', clear: () => upd({ net: '' }) }] : []),
     ...(F.gen ? [{ key: 'gen', label: GEN_LABEL[F.gen], clear: () => upd({ gen: '' }) }] : []),
     ...(F.data ? [{ key: 'data', label: F.data, clear: () => upd({ data: '' }) }] : []),
+    ...(F.kind ? [{ key: 'kind', label: KIND_LABEL[F.kind], clear: () => upd({ kind: '' }) }] : []),
+    ...(F.phone ? [{ key: 'phone', label: F.phone === 'yes' ? '현지 번호 포함' : '데이터 전용', clear: () => upd({ phone: '' }) }] : []),
+    ...(!F.scope ? [{ key: 'scope', label: '다국가 플랜 포함', clear: () => upd({ scope: 'single' }) }] : []),
     ...(F.carrier ? [{ key: 'carrier', label: F.carrier === 'any' ? '통신사 명시' : carrierOpts.find(([c]) => c === F.carrier)?.[1] ?? F.carrier, clear: () => upd({ carrier: '' }) }] : []),
     ...(F.pmin != null || F.pmax != null ? [{ key: 'price', label: `${F.pmin ?? 0}~${F.pmax ?? ''} ${cfg.currency}`, clear: () => upd({ pmin: null, pmax: null }) }] : []),
     ...(F.q ? [{ key: 'q', label: `"${F.q}"`, clear: () => upd({ q: '' }) }] : []),
   ];
   useEffect(() => { if (F.carrier && F.carrier !== 'any' && !carrierOpts.some(([c]) => c === F.carrier)) upd({ carrier: '' }); }); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /* ── carrier share (direct bundle) ── */
+  const [shareBy, setShareBy] = useState<'count' | 'sales'>('count');
+  const [idxCountry, setIdxCountry] = useState('');
+  const BD = S?.byDate ?? {};
+  const bdDates = Object.keys(BD).sort();
+  const idxCountries = new Set(bdDates.flatMap((d) => Object.keys(BD[d].spec).map((k) => k.split('|')[0])));
+  const shareCountry = idxCountry && idxCountries.has(idxCountry) ? idxCountry : F.country.size === 1 ? [...F.country][0] : idxCountries.has('kr') ? 'kr' : [...idxCountries][0] ?? countryCodes[0];
+  const carrierDefs = (c: string) => [...(cfg.carriers[c] ?? []).map(([k, l], i) => [k, l, seriesColor(i + 1)] as [string, string, string]), [CARRIER_NONE, '미표시', 'var(--stack-unk)'] as [string, string, string]];
+  const shareRows = rows.filter((r) => r.country === shareCountry);
+  const shareOf = (acc: Record<string, number>) => {
+    const seg = carrierDefs(shareCountry).map(([k, l, col]) => ({ k, l, col, v: acc[k] ?? 0 })).filter((x) => x.v > 0);
+    return { seg, n: seg.reduce((a, x) => a + x.v, 0) };
+  };
+  const shareNow = (() => {
+    const acc: Record<string, number> = {};
+    for (const r of shareRows) {
+      const ks = r.carriers.length ? r.carriers : [CARRIER_NONE], w = shareBy === 'count' ? 1 : salesWeight(r);
+      for (const k of ks) acc[k] = (acc[k] ?? 0) + w / ks.length;
+    }
+    return shareOf(acc);
+  })();
+  // Earlier collections from history.json (whole collection, not the current filter).
+  const shareKey = shareBy === 'count' ? 'carrier' : 'carrier_weighted';
+  const sharePast = bdDates.slice(-6).reverse().flatMap((d) => {
+    const m = BD[d][shareKey]?.[shareCountry]; if (!m) return [];
+    const { _total, ...acc } = m; void _total;
+    return [{ d, ...shareOf(acc) }];
+  });
+  const carrierPrice = carrierDefs(shareCountry).map(([k, l, col]) => {
+    const a = shareRows.filter((r) => (k === CARRIER_NONE ? !r.carriers.length : r.carriers.includes(k)));
+    return { k, l, col, n: a.length, med: med(a.filter(comparable).map((r) => r.unit).filter((u): u is number => u != null)), sales: a.reduce((s, r) => s + salesWeight(r), 0) };
+  }).filter((x) => x.n > 0);
+  const shareInsight = (() => {
+    if (!shareNow.n) return null;
+    const named = shareNow.seg.filter((x) => x.k !== CARRIER_NONE).sort((a, b) => b.v - a.v);
+    const pctOf = (x?: { v: number }) => Math.round((x?.v ?? 0) / (shareNow.n || 1) * 100);
+    const skt = shareNow.seg.find((x) => x.k === 'skt');
+    const trendOf = (k: string) => { const [a, b] = [sharePast[1], sharePast[0]]; if (!a || !b) return null; const f = (h: typeof a) => (h.seg.find((x) => x.k === k)?.v ?? 0) / (h.n || 1) * 100; return [a.d, f(a), b.d, f(b)] as const; };
+    const t = shareCountry === 'kr' ? trendOf('skt') : named[0] ? trendOf(named[0].k) : null;
+    return <>{cn(shareCountry)} 상품 중 통신사를 밝힌 상품은 <b>{100 - pctOf(shareNow.seg.find((x) => x.k === CARRIER_NONE))}%</b>
+      {named[0] ? <>, 1위는 <b>{named[0].l} {pctOf(named[0])}%</b></> : null}{shareCountry === 'kr' && named[0]?.k !== 'skt' ? <> (SKT {pctOf(skt)}%)</> : null}{shareBy === 'sales' ? ' · 판매 신호 가중' : ''}.
+      {t ? <> 수집분 전체 기준 {shareCountry === 'kr' ? 'SKT' : named[0].l} {t[0]} {t[1].toFixed(0)}% → {t[2]} {t[3].toFixed(0)}%.</> : null}</>;
+  })();
+
+  /* ── price index by spec_key (direct bundle) ── */
+  const idxKeys = (() => {
+    const last = bdDates.at(-1); if (!last) return [];
+    return Object.entries(BD[last].spec).filter(([k, [, n]]) => k.startsWith(`${shareCountry}|`) && n >= 3).sort((a, b) => b[1][1] - a[1][1]).slice(0, 4).map(([k]) => k);
+  })();
+  const idxSeries = idxKeys.map((k, i) => ({ key: k, name: specLabel(k), color: seriesColor(i + 1) }));
+  const idxData = bdDates.map((d) => ({ d, ...Object.fromEntries(idxKeys.map((k) => [k, (BD[d].spec[k]?.[1] ?? 0) >= 3 ? BD[d].spec[k][0] : null])) }));
+  const idxInsight = (() => {
+    const moves = idxKeys.flatMap((k) => { const pts = idxData.map((x) => (x as Record<string, unknown>)[k] as number | null).filter((v): v is number => v != null); return pts.length > 1 ? [[k, (pts.at(-1)! - pts.at(-2)!) / pts.at(-2)! * 100] as [string, number]] : []; });
+    if (!moves.length) return null;
+    const big = moves.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))[0];
+    return <>직전 수집 대비 변동이 가장 큰 조건은 <b>{specLabel(big[0])}</b> ({big[1] >= 0 ? '+' : ''}{big[1].toFixed(1)}%)입니다.</>;
+  })();
+
   const title = market === 'jp' ? '일본 마켓 eSIM 가격 비교' : '미국 마켓 eSIM 가격 비교';
-  const loading = index.loading || items.loading;
-  const err = index.error || items.error;
+  const loading = src.loading || items.loading;
+  const err = src.error || items.error;
 
   const filters = (
     <>
@@ -202,9 +268,24 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
       <span className="wds-filterbar__divider" />
       <FilterGroup label="네트워크"><ToggleGroup label="네트워크" value={F.net} onChange={(v) => upd({ net: v })} options={[['', '전체'], ['local', 'Local'], ['roaming', 'Roaming']]} /></FilterGroup>
       <FilterGroup label="망 세대"><ToggleGroup label="망 세대" value={F.gen} onChange={(v) => upd({ gen: v })} options={[['', '전체'], ['5g_capable', '5G'], ['lte_4g_only', 'LTE']]} /></FilterGroup>
-      <Popover label="상세" summary={[F.data, F.carrier, F.pmin ?? F.pmax].filter((x) => x != null && x !== '').length ? '적용됨' : '데이터·통신사·가격'} width={300}
-        active={!!(F.data || F.carrier || F.pmin != null || F.pmax != null)}>
+      {direct && <FilterGroup label="데이터 유형">
+        <select className="rr-select" aria-label="데이터 유형" value={F.kind} onChange={(e) => upd({ kind: e.target.value as Filters['kind'] })}>
+          <option value="">자동 (가장 많은 유형)</option>{kindOpts.map(([k, n]) => <option key={k} value={k}>{KIND_LABEL[k]} ({n})</option>)}
+        </select>
+      </FilterGroup>}
+      <Popover label="상세" summary={[F.data, F.carrier, F.phone, F.scope ? '' : 'multi', F.pmin ?? F.pmax].filter((x) => x != null && x !== '').length ? '적용됨' : '데이터·통신사·가격'} width={300}
+        active={!!(F.data || F.carrier || F.phone || !F.scope || F.pmin != null || F.pmax != null)}>
         <div style={{ display: 'grid', gap: 12 }}>
+          {direct && <>
+            <label className="muted-label" style={{ display: 'grid', gap: 6 }}>현지 전화번호
+              <select className="rr-select" value={F.phone} onChange={(e) => upd({ phone: e.target.value as Filters['phone'] })}>
+                <option value="">전체</option><option value="yes">번호 포함</option><option value="no">데이터 전용</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
+              <input type="checkbox" checked={!F.scope} onChange={(e) => upd({ scope: e.target.checked ? '' : 'single' })} /> 다국가 플랜 포함 (아시아·글로벌 등)
+            </label>
+          </>}
           <label className="muted-label" style={{ display: 'grid', gap: 6 }}>데이터
             <select className="rr-select" value={F.data} onChange={(e) => upd({ data: e.target.value })}>
               <option value="">전체</option>{dataOpts.map(([d, n]) => <option key={d} value={d}>{d} ({n})</option>)}
@@ -250,13 +331,13 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
       <div className="kpi-grid">
         {cfg.heroMode === 'per' ? (
           <KpiCard label={`${heroPer}권 최저가 (현재 필터)`} value={best ? won(best.priceKrw) : loading ? '…' : '-'} color="blue"
-            sub={best ? <><b>{won(best.unit)}/일</b> · {cn(best.country)} · {best.vendor} · {best.dataAmount ?? '데이터 미확인'}<br /><a href={best.url ?? undefined} target="_blank" rel="noopener noreferrer" className="rr-clamp">{best.title}</a></> : `${heroPer}권 상품이 없습니다.`} />
+            sub={best ? <><b>{won(best.unit)}/일</b> · {cn(best.country)} · {best.vendor} · {dataLabel(best)}<br /><a href={best.url ?? undefined} target="_blank" rel="noopener noreferrer" className="rr-clamp">{best.title}</a></> : `${heroPer}권 상품이 없습니다.`} />
         ) : (
           <KpiCard label="1일 최저가 (현재 필터)" value={best ? `${won(best.unit)}/일` : loading ? '…' : '-'} color="blue"
-            sub={best ? <>{cn(best.country)} · {best.vendor} · {best.days}일 · {best.dataAmount ?? '데이터 미확인'}<br /><a href={best.url ?? undefined} target="_blank" rel="noopener noreferrer" className="rr-clamp">{best.title}</a></> : '조건에 맞는 상품이 없습니다.'} />
+            sub={best ? <>{cn(best.country)} · {best.vendor} · {best.days}일 · {dataLabel(best)}<br /><a href={best.url ?? undefined} target="_blank" rel="noopener noreferrer" className="rr-clamp">{best.title}</a></> : '조건에 맞는 상품이 없습니다.'} />
         )}
         <KpiCard label={cfg.heroMode === 'per' ? `${heroPer}권 중앙값` : '1일당 중앙값'} value={heroMed != null ? won(heroMed) : '-'} color="amber" sub={cfg.heroMode === 'per' ? `${heroPer}권 상품 ${fmt(heroRows.length)}개 기준` : '사용기간이 확인된 상품 기준'} />
-        <KpiCard label="상품 수" value={fmt(rows.length)} color="green" sub={`${new Set(all.map((r) => r.country)).size}개국 · ${new Set(all.map((r) => r.vendor)).size}개 ${cfg.vendorLabel} · 전체 ${fmt(all.length)}개`} />
+        <KpiCard label="상품 수" value={fmt(rows.length)} color="green" sub={<>{new Set(all.map((r) => r.country)).size}개국 · {new Set(all.map((r) => r.vendor)).size}개 {cfg.vendorLabel} · 전체 {fmt(all.length)}개{cmpNote && <><br />가격 비교: {cmpNote}</>}</>} />
         <KpiCard label="5G 지원 비중" value={pct(g5, 0)} color="purple" sub="망 세대 근거가 있는 5G 지원 상품 비율" />
       </div>
 
@@ -271,7 +352,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
                 <button key={c} type="button" className={`rr-ccard${on ? '' : ' is-dim'}`} aria-pressed={F.country.has(c)} onClick={() => toggleIn('country', c)}>
                   <div className="rr-ccard__row"><Name c={countryColor(c)}>{cn(c)}</Name><Delta pct={snapDelta(c)} title="직전 수집 대비 중앙가 변동" /></div>
                   <div className="rr-ccard__px">{mn ? won(cfg.heroMode === 'per' ? mn.priceKrw : mn.unit) : '-'}<small>{cfg.heroMode === 'per' ? `${heroPer}권` : '/일'}</small></div>
-                  <div className="rr-ccard__sub"><span>상품 {base.length}개</span><span className="rr-ellipsis">{mn?.vendor ?? ''}</span></div>
+                  <div className="rr-ccard__sub"><span>{cmpKind ? `${KIND_LABEL[cmpKind]} ` : '상품 '}{base.length}개</span><span className="rr-ellipsis">{mn?.vendor ?? ''}</span></div>
                 </button>
               );
             })}
@@ -279,9 +360,45 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
         )}
       </Card>
 
+      {direct && <div className="two-col-grid">
+        <Card eyebrow="Carriers" title={`${cn(shareCountry)} 현지 통신사망 점유율`} sub="상품에 명시된 현지 통신사 기준입니다. 여러 통신사를 쓰는 상품은 나눠서 셉니다. 명시가 없으면 '미표시'로 둡니다(추측하지 않음). 판매 신호는 월 판매량, 없으면 리뷰 수입니다."
+          actions={<><ToggleGroup value={shareCountry} onChange={setIdxCountry} options={countryCodes.filter((c) => idxCountries.has(c)).map((c) => [c, cn(c)] as [string, string])} /><ToggleGroup value={shareBy} onChange={setShareBy} options={[['count', '상품 수'], ['sales', '판매 신호']]} /></>}>
+          {loading ? <Skeleton /> : <>
+            <div className="rr-legend" style={{ marginBottom: 10 }}>
+              {carrierDefs(shareCountry).map(([c, l, col]) => <span key={c}><span className="rr-swatch" style={{ background: col }} />{l}</span>)}
+            </div>
+            <div style={{ display: 'grid', gap: 10 }}>
+              {[{ d: '현재 필터', ...shareNow }, ...sharePast].filter((x) => x.n > 0).map(({ d, seg, n }) => (
+                <div key={d} className="rr-stack-row">
+                  <span className="muted-label">{d === '현재 필터' ? <b>{d}</b> : d}</span>
+                  <div className="rr-stack" role="img" aria-label={`${d} ${seg.map((x) => `${x.l} ${Math.round(x.v / (n || 1) * 100)}%`).join(', ')}`}>
+                    {seg.map((x) => <i key={x.k} style={{ width: `${x.v / (n || 1) * 100}%`, background: x.col, color: x.k === CARRIER_NONE ? 'var(--text-tertiary)' : '#fff' }} title={`${x.l} ${Math.round(x.v / (n || 1) * 100)}%`}>{x.v / (n || 1) >= 0.12 ? `${Math.round(x.v / (n || 1) * 100)}%` : ''}</i>)}
+                  </div>
+                  <span className="rr-stack-row__v">{shareBy === 'count' ? `${fmt(n)}개` : fmt(n)}</span>
+                </div>
+              ))}
+            </div>
+            {carrierPrice.length > 0 && <div className="overflow-x-auto" style={{ marginTop: 12 }}>
+              <table className="content-table content-table--tight">
+                <thead><tr><th>{cn(shareCountry)} 통신사</th><th className="is-num">상품 수</th><th className="is-num">1일당 중앙</th><th className="is-num">판매 신호 합</th></tr></thead>
+                <tbody>{carrierPrice.map((x) => <tr key={x.k}><td><Name c={x.col}>{x.l}</Name></td><td className="is-num">{fmt(x.n)}</td><td className="is-num">{won(x.med)}</td><td className="is-num">{fmt(x.sales)}</td></tr>)}</tbody>
+              </table>
+            </div>}
+            <Insight>{shareInsight}</Insight>
+          </>}
+        </Card>
+        <Card eyebrow="Price index" title={`${cn(shareCountry)} 대표 조건별 중앙가 추이 (${cfg.currency})`} sub="같은 국가·기간·데이터 조건(단일국가, 옵션가 확정 상품)만 묶은 수집 시점별 중앙가입니다. 표본 3개 이상인 조건 중 상품이 많은 4개입니다. 국가는 왼쪽 카드에서 고릅니다.">
+          {idxSeries.length ? <>
+            <LineTrend data={idxData} xKey="d" xFormat={(d) => d.slice(2).replace(/-/g, '.')} series={idxSeries}
+              yFormat={(v) => (cfg.currency === 'JPY' ? '¥' + fmt(v) : '$' + v.toFixed(v < 10 ? 1 : 0))} tipFormat={cur$} />
+            <Insight>{idxInsight}</Insight>
+          </> : <Empty>{loading ? '…' : '표본이 충분한 조건이 아직 없습니다.'}</Empty>}
+        </Card>
+      </div>}
+
       <Card eyebrow="Trend" title={`수집 시점별 중앙가 추이 (${cfg.currency})`} sub={`표본 ${cfg.minTrendN}개 미만 수집분은 제외 · 범례를 눌러 국가를 켜고 끕니다.`}
         actions={cfg.trendBySite ? <ToggleGroup value={trendSite} onChange={setTrendSite} options={sites.map((s) => [s, cfg.sites[s].n] as [string, string])} /> : undefined}>
-        {history.loading ? <Skeleton h={280} /> : <>
+        {src.loading ? <Skeleton h={280} /> : <>
           <div className="rr-legend" style={{ marginBottom: 8 }}>
             {trendCountries.map((c) => (
               <button key={c} type="button" aria-pressed={!off.has(c)} onClick={() => { const s = new Set(off); s.has(c) ? s.delete(c) : s.add(c); setOff(s); }}><span className="rr-swatch" style={{ background: countryColor(c) }} />{cn(c)}</button>
@@ -296,7 +413,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
 
       <Card eyebrow="Competition" title={`${cfg.vendorLabel} 경쟁력`} sub="국가 × 기간권 칸마다 1일당 최저가를 가진 곳을 집계합니다.">
         {loading ? <Skeleton /> : (() => {
-          const { ranked, total } = vendorStats(rows);
+          const { ranked, total } = vendorStats(cmpRows);
           const mx = Math.max(1, ...ranked.map((v) => v.wins));
           const shown = ranked.slice(0, cfg.vendorBy === 'site' ? 10 : 6);
           return shown.length ? <>
@@ -328,7 +445,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
         })()}
       </Card>
 
-      <Card eyebrow="Heatmap" title="국가 × 기간권 1일당 가격 (KRW)" sub="열(기간권)마다 색을 비교합니다. 초록 테두리는 해당 기간권 최저가, 셀을 누르면 국가·기간 필터가 적용됩니다."
+      <Card eyebrow="Heatmap" title="국가 × 기간권 1일당 가격 (KRW)" sub={`열(기간권)마다 색을 비교합니다. 초록 테두리는 해당 기간권 최저가, 셀을 누르면 국가·기간 필터가 적용됩니다.${cmpNote ? ` ${cmpNote}.` : ''}`}
         actions={<ToggleGroup value={hm} onChange={setHm} options={[['min', '최저가'], ['med', '중앙가']]} />}>
         {loading ? <Skeleton /> : (() => {
           const val = (c: string, p: string) => { const a = cm[c]?.[p]; if (!a) return null; return hm === 'min' ? minBy(a, (r) => r.unit)!.unit! : Math.round(med(a.map((r) => r.unit!))!); };
@@ -426,7 +543,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
                       {e.type === 'gone' && <span className="wds-badge wds-badge--gray" style={{ marginRight: 6 }}>노출 종료</span>}
                       {r.url ? <a className="rr-link" href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a> : r.title}
                     </div>
-                    <div className="rr-diff__meta"><Name c={countryColor(r.country)}>{cn(r.country)}</Name><span>{r.vendor}</span><span>{r.days ? `${r.days}일` : '-'}</span><span>{r.dataAmount ?? '-'}</span></div>
+                    <div className="rr-diff__meta"><Name c={countryColor(r.country)}>{cn(r.country)}</Name><span>{r.vendor}</span><span>{r.days ? `${r.days}일` : '-'}</span><span>{dataLabel(r)}</span></div>
                   </div>
                   <div className="rr-diff__chg">
                     {e.type === 'new' ? cur$(r.price) : e.type === 'gone' ? <s>{cur$(r.price)}</s> : <><s>{cur$(e.old!.price)}</s>{cur$(r.price)} <Delta pct={e.pct} /></>}
@@ -450,7 +567,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
                   <td><div className="rr-title rr-clamp">{r.url ? <a className="rr-link" href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a> : r.title}</div></td>
                   <td className="nw"><Name c={countryColor(r.country)}>{cn(r.country)}</Name></td>
                   <td className="nw"><span className="rr-ellipsis" style={{ display: 'inline-block', maxWidth: 160 }}>{r.vendor}</span></td>
-                  <td className="nw">{r.days}일</td><td className="nw">{r.dataAmount ?? '-'}</td><td><NetTag n={r.net} /></td>
+                  <td className="nw">{r.days}일</td><td className="nw">{dataLabel(r)}</td><td><NetTag n={r.net} /></td>
                   <td className="is-num">{cur$(r.price)}</td>
                   <td className="is-num"><span className="rr-ubar"><i style={{ '--w': `${r.unit! / topMax * 100}%`, '--c': countryColor(r.country) } as CSSProperties} /><b>{won(r.unit)}</b></span></td>
                 </tr>
@@ -478,7 +595,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
                   <td><div className="rr-title rr-clamp">{r.url ? <a className="rr-link" href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a> : r.title}</div><div className="rr-sub">{r.seller ?? '-'}</div></td>
                   <td className="is-num">{cur$(r.price)}</td><td className="is-num">{won(r.priceKrw)}</td><td className="is-num">{won(r.unit)}</td>
                   <td className="nw">{r.days ? `${r.days}일` : '-'}{r.activation && <div className="rr-sub">활성화 {r.activation}</div>}</td>
-                  <td className="nw">{r.dataAmount ?? '-'}</td><td><NetTag n={r.net} /></td>
+                  <td className="nw">{dataLabel(r)}<SpecBadges r={r} /></td><td><NetTag n={r.net} /></td>
                   <td><span className={`rr-gen${r.gen === '5g_capable' ? ' g5' : ''}`}>{GEN_LABEL[r.gen]}</span></td>
                   <td className="nw">{carrierText(r) || <span className="rr-sub">미표시</span>}</td>
                   <td className="nw rr-sub">{[r.reviewCount != null ? `리뷰 ${fmt(r.reviewCount)}` : '리뷰 -', r.monthlySold ? `월 ${fmt(r.monthlySold)}+` : '', r.isBestseller ? '베스트셀러' : '', r.bestsellerRank && market === 'us' ? `SIM 순위 #${fmt(r.bestsellerRank)}` : '', r.sellerBadge ?? '', r.searchPosition ? `검색 ${r.searchPosition}위` : ''].filter(Boolean).join(' · ')}</td>
@@ -511,4 +628,14 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
       </HelpModal>
     </Page>
   );
+}
+
+/** Small badges next to the data label: phone number, multi-country, unresolved option price. */
+function SpecBadges({ r }: { r: Listing }) {
+  const b: [string, string, string][] = [];
+  if (r.phone) b.push(['blue', '번호', '현지 전화번호 포함']);
+  if (r.scope && r.scope !== 'single') b.push(['gray', r.scope === 'global' ? '글로벌' : '다국가', '여러 나라에서 쓰는 플랜 (가격 비교에서 기본 제외)']);
+  if (r.priceBasis === 'unresolved') b.push(['red', '옵션가?', '한 페이지에 여러 일수·용량 옵션이 있어 표시 가격과 기간이 맞는지 확인되지 않음 (최저가 계산에서 제외)']);
+  if (r.afterCap) b.push(['gray', `이후 ${r.afterCap}`, '제공량 소진 후 속도']);
+  return b.length ? <div className="rr-sub">{b.map(([c, l, t]) => <span key={l} className={`wds-badge wds-badge--${c}`} title={t} style={{ marginRight: 4 }}>{l}</span>)}</div> : null;
 }

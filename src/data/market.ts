@@ -1,7 +1,8 @@
 // Japan / USA marketplace eSIM data. Both legacy dashboards share one codebase; the differences are
 // captured in MarketConfig so a single page component renders either market.
 import { med, minBy } from '../lib/format.ts';
-import { SOURCES } from './sources.ts';
+import { getJson, getText, resolveSource, type ManifestDataset, type ManifestSeries } from './sources.ts';
+import { KIND_LABEL, type DataKind } from './domestic.ts';
 
 export type MarketKey = 'jp' | 'us';
 export type Net = 'local' | 'roaming' | 'unknown';
@@ -124,6 +125,10 @@ export interface Listing {
   seller: string | null; brand: string | null; asin: string | null; siteProductId: string | null;
   activation: string | null; usage: string | null;
   vendor: string; key: string;
+  /* plan spec (direct bundle only; legacy rows leave them unknown/null) */
+  dataKind: DataKind; dailyMb: number | null; totalMb: number | null; afterCap: string | null;
+  phone: boolean | null; scope: 'single' | 'regional' | 'global' | null; specKey: string | null;
+  priceBasis: 'listing' | 'option' | 'unresolved' | null;
 }
 
 type Raw = Record<string, any>;
@@ -134,6 +139,8 @@ export const perOf = (cfg: MarketConfig, d: number | null): string | null => (d 
 function carriersOf(cfg: MarketConfig, raw: Raw, country: string): string[] {
   const defs = cfg.carriers[country] || [];
   if (!defs.length) return [];
+  // Direct bundle: carrier_local is the collector's decision (absent = none named). No alias guessing.
+  if (isV2(raw)) return defs.map(([c]) => c).filter((c) => (raw.carrier_local ?? []).includes(c));
   let src: Record<string, unknown> | null = raw.carrier_support_local && typeof raw.carrier_support_local === 'object' ? raw.carrier_support_local : null;
   if (!src && country === 'kr' && raw.carrier_support_kr && typeof raw.carrier_support_kr === 'object') src = raw.carrier_support_kr;
   if (!src) {
@@ -143,6 +150,9 @@ function carriersOf(cfg: MarketConfig, raw: Raw, country: string): string[] {
   }
   return defs.map(([c]) => c).filter((c) => src![c] === true);
 }
+
+const isV2 = (raw: Raw) => typeof raw.data_kind === 'string';
+const KINDS: DataKind[] = ['daily', 'total', 'unlimited_throttled', 'unlimited_full', 'unlimited', 'unknown'];
 
 /** Raw JSONL record -> Listing (without KRW; see withKrw). Returns null for rows the legacy dashboard hides. */
 export function normalize(cfg: MarketConfig, raw: Raw, rec: { site: string; country: string }): Listing | null {
@@ -169,6 +179,12 @@ export function normalize(cfg: MarketConfig, raw: Raw, rec: { site: string; coun
     activation: raw.activation_validity || null, usage,
     vendor: cfg.vendorBy === 'site' ? cfg.sites[site]?.n ?? site : seller || NO_SELLER,
     key: `${site}|${country}|${id}`,
+    dataKind: KINDS.includes(raw.data_kind) ? raw.data_kind : 'unknown',
+    dailyMb: num(raw.data_daily_mb), totalMb: num(raw.data_total_mb), afterCap: raw.after_cap_speed || null,
+    phone: typeof raw.has_phone_number === 'boolean' ? raw.has_phone_number : null,
+    scope: ['single', 'regional', 'global'].includes(raw.plan_scope) ? raw.plan_scope : null,
+    specKey: raw.spec_key || null,
+    priceBasis: ['listing', 'option', 'unresolved'].includes(raw.price_basis) ? raw.price_basis : null,
   };
 }
 
@@ -182,7 +198,7 @@ export const parseJsonl = (text: string): Raw[] =>
 
 /* ── index.json -> dataset groups (latest + one per crawl date) ── */
 export interface RunRec { site: string; country: string; jsonl: string; crawled_at?: string; item_count?: number; limit?: number }
-export interface Group { id: string; date: string; crawledAt: string | null; recs: Map<string, RunRec>; countries: Set<string>; count: number; label: string }
+export interface Group { id: string; date: string; crawledAt: string | null; recs: Map<string, RunRec>; countries: Set<string>; count: number; label: string; file?: string }
 
 export function dateKey(v: string | null | undefined): string {
   if (!v) return 'unknown';
@@ -229,7 +245,70 @@ export function resolveDataPath(base: string, p: string | undefined, fallback: s
   return base + t;
 }
 
-export const marketBase = (k: MarketKey) => SOURCES[k].data;
+/* ── plan spec labels ── */
+export const sizeLabel = (mb: number | null) => (!mb ? '?' : mb >= 1000 ? `${+(mb / 1024).toFixed(1)}GB` : `${mb}MB`);
+/** "매일 1GB" / "총 10GB" / "완전 무제한" ... falls back to the crawler's data_amount for legacy rows. */
+export function dataLabel(r: Pick<Listing, 'dataKind' | 'dailyMb' | 'totalMb' | 'dataAmount'>): string {
+  switch (r.dataKind) {
+    case 'daily': return `매일 ${sizeLabel(r.dailyMb)}`;
+    case 'total': return `총 ${sizeLabel(r.totalMb)}`;
+    case 'unlimited_throttled': return r.totalMb ? `총 ${sizeLabel(r.totalMb)} 후 저속` : '무제한(저속 구간 있음)';
+    case 'unlimited_full': return KIND_LABEL.unlimited_full;
+    case 'unlimited': return KIND_LABEL.unlimited;
+    default: return r.dataAmount ?? '-';
+  }
+}
+/** "kr|3|unlimited_full|-" -> "3일 · 완전 무제한" */
+export function specLabel(key: string): string {
+  const [, days, kind, q] = key.split('|');
+  const d = days.includes('+') ? `${days.replace('+', '')}일+` : `${days}일`;
+  const k = kind === 'daily' ? `매일 ${q}` : kind === 'total' ? `총 ${q}` : kind === 'unlimited_throttled' ? `총 ${q} 후 저속` : KIND_LABEL[kind as DataKind] ?? kind;
+  return `${d} · ${k}`;
+}
+
+/* ── loading: direct bundle (schema v2) or the legacy dashboard files ── */
+export type TrendHistory = Record<string, Record<string, [number, number]>>;
+export interface DateSummary { spec: Record<string, [number, number]>; carrier: Record<string, Record<string, number>>; carrier_weighted: Record<string, Record<string, number>>; new_sellers?: Record<string, string[]> }
+export interface MarketSource {
+  mode: 'direct' | 'legacy'; groups: Group[]; trend: TrendHistory; byDate: Record<string, DateSummary>; series: ManifestSeries[];
+  load: (g: Group) => Promise<Listing[]>;
+}
+
+const runCache = new Map<string, Promise<Listing[]>>();
+function cached(url: string, make: () => Promise<Listing[]>) {
+  if (!runCache.has(url)) runCache.set(url, make());
+  return runCache.get(url)!;
+}
+
+export function groupsFromManifest(datasets: ManifestDataset[]): Group[] {
+  return datasets.map((d) => {
+    const recs = new Map<string, RunRec>((d.series ?? []).map((k) => { const [site, country] = k.split('|'); return [k, { site, country, jsonl: d.file }]; }));
+    const date = d.date ?? dateKey(d.crawled_at);
+    const countries = new Set(d.countries ?? []);
+    const label = d.id === 'latest' ? `최신 (${date}) · ${countries.size}개국` : `${date} · ${countries.size}개국 · ${(d.count ?? 0).toLocaleString('ko-KR')}개`;
+    return { id: d.id, date, crawledAt: d.crawled_at ?? null, recs, countries, count: d.count ?? 0, label, file: d.file };
+  });
+}
+
+export async function loadMarket(cfg: MarketConfig): Promise<MarketSource> {
+  const s = await resolveSource(cfg.key);
+  if (s.mode === 'direct') {
+    const hist = await getJson<{ trend: TrendHistory; by_date: Record<string, DateSummary> }>(s.base + 'history.json').catch(() => ({ trend: {}, by_date: {} }));
+    return {
+      mode: 'direct', groups: groupsFromManifest(s.manifest.datasets), trend: hist.trend ?? {}, byDate: hist.by_date ?? {}, series: s.manifest.series ?? [],
+      load: (g) => cached(s.base + g.file, () => getJson<{ rows: Raw[] }>(s.base + g.file).then((d) => d.rows.flatMap((raw) => normalize(cfg, raw, { site: raw.site, country: raw.country }) ?? []))),
+    };
+  }
+  const [index, trend] = await Promise.all([getJson<Raw>(s.base + 'index.json'), getJson<TrendHistory>(s.base + 'history.json').catch(() => ({}))]);
+  const loadRun = (rec: RunRec) => {
+    const url = resolveDataPath(s.base, rec.jsonl, `sites/${rec.site}/${rec.country}/latest.jsonl`);
+    return cached(url, () => getText(url).then((t) => parseJsonl(t).flatMap((raw) => normalize(cfg, raw, rec) ?? [])));
+  };
+  return {
+    mode: 'legacy', groups: buildGroups(index, Object.keys(cfg.sites)[0]), trend, byDate: {}, series: [],
+    load: (g) => Promise.all([...g.recs.values()].map(loadRun)).then((l) => l.flat()),
+  };
+}
 
 /* ── pure analytics shared by the page ── */
 export type CellMap = Record<string, Record<string, Listing[]>>;

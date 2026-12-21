@@ -1,7 +1,8 @@
 name: Deploy to GitHub Pages
 
 # Builds the static app and publishes dist/ to the gh-pages branch.
-# Data is read at runtime from the legacy dashboards' published files, so no schedule is needed here.
+# Collectors push their data bundles into public/data/<source>/ (each push to main redeploys).
+# Sources without a bundle are read at runtime from the legacy dashboards' published files.
 on:
   push:
     branches: ["main"]
@@ -25,6 +26,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: Validate data bundles
+        run: node scripts/validate-data.mjs public/data
       - run: npm run build
       - run: touch dist/.nojekyll
       - uses: peaceiris/actions-gh-pages@v4
