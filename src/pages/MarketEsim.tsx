@@ -49,7 +49,9 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const cur = groups.find((g) => g.id === datasetId) ?? groups[0] ?? null;
   const items = useAsync(() => (cur && S ? S.load(cur) : Promise.resolve([])), [cur?.id, market, S]);
   const rate = fx.data && !fx.data.unavailable ? fx.data.rate : null;
-  const all = useMemo(() => withKrw(items.data ?? [], rate), [items.data, rate]);
+  // `priced` holds every day/data option (price comparisons); `all` holds one row per product (counts, lists, shares).
+  const priced = useMemo(() => withKrw(items.data ?? [], rate), [items.data, rate]);
+  const all = useMemo(() => priced.filter((r) => !r.optionExtra), [priced]);
 
   const [F, setF] = useState<Filters>(F0);
   const [page, setPage] = useState(1);
@@ -76,9 +78,9 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const kindCounts = countBy(rows.filter((r) => r.dataKind !== 'unknown'), (r) => r.dataKind);
   const cmpKind: DataKind | '' = F.kind || (direct ? KIND_ORDER.filter((k) => kindCounts[k]).sort((a, b) => kindCounts[b] - kindCounts[a])[0] ?? '' : '');
   const comparable = (r: Listing) => (!cmpKind || r.dataKind === cmpKind) && r.priceBasis !== 'unresolved';
-  const cmpRows = rows.filter(comparable);
+  const cmpRows = priced.filter((r) => pass(r) && comparable(r));
   const cmpNote = cmpKind ? `${KIND_LABEL[cmpKind]} 상품끼리 비교${F.kind ? '' : ' (가장 많은 유형 자동 선택)'}` : '';
-  const rowsSkip = (k: string) => all.filter((r) => pass(r, k) && comparable(r));
+  const rowsSkip = (k: string) => priced.filter((r) => pass(r, k) && comparable(r));
   const shownCountries = countryCodes.filter((c) => !F.country.size || F.country.has(c));
 
   /* ── hero / KPI ── */
@@ -111,7 +113,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
 
   /* ── heatmap ── */
   const [hm, setHm] = useState<'min' | 'med'>('min');
-  const cm = useMemo(() => cellMap(all.filter((r) => pass(r, 'per') && comparable(r))), [all, F, cmpKind]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cm = useMemo(() => cellMap(priced.filter((r) => pass(r, 'per') && comparable(r))), [priced, F, cmpKind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ── premium ── */
   const [premOpen, setPremOpen] = useState('');
@@ -128,7 +130,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const [diffLimit, setDiffLimit] = useState(DIFF_STEP);
   const diff = useMemo(() => {
     if (!baseItems.data || !diffBase || !cur) return null;
-    const { entries, series } = computeDiff(all, baseItems.data);
+    const { entries, series } = computeDiff(all, baseItems.data.filter((r) => !r.optionExtra));
     const warn = [...series].flatMap((k) => {
       const a = diffBase.recs.get(k), b = cur.recs.get(k);
       const la = Number(a?.limit) || 0, lb = Number(b?.limit) || 0, ca = Number(a?.item_count) || 0, cb = Number(b?.item_count) || 0;
@@ -189,6 +191,10 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
   const [shareBy, setShareBy] = useState<'count' | 'sales'>('count');
   const [idxCountry, setIdxCountry] = useState('');
   const BD = S?.byDate ?? {};
+  // collector-side changes of the selected crawl date (direct bundle only)
+  const day = cur ? BD[cur.date] : undefined;
+  const newSellers = shownCountries.flatMap((c) => (day?.new_sellers?.[c] ?? []).map((s) => [c, s] as const));
+  const topMoves = Object.entries(day?.top10 ?? {}).filter(([k]) => shownCountries.includes(k.split('|')[1]));
   const bdDates = Object.keys(BD).sort();
   const idxCountries = new Set(bdDates.flatMap((d) => Object.keys(BD[d].spec).map((k) => k.split('|')[0])));
   const shareCountry = idxCountry && idxCountries.has(idxCountry) ? idxCountry : F.country.size === 1 ? [...F.country][0] : idxCountries.has('kr') ? 'kr' : [...idxCountries][0] ?? countryCodes[0];
@@ -527,6 +533,15 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
             {diffOpts.length ? diffOpts.map((g) => <option key={g.id} value={g.id}>비교 기준 {g.label}</option>) : <option value="">이전 수집 없음</option>}
           </select>
         </>}>
+        {(newSellers.length > 0 || topMoves.length > 0) && <details style={{ marginBottom: 10 }}>
+          <summary>직전 수집 대비 · 신규 셀러 {newSellers.length}곳 · 상위 10위 진입 {topMoves.reduce((n, [, v]) => n + v.entered.length, 0)}건 · 이탈 {topMoves.reduce((n, [, v]) => n + v.left.length, 0)}건</summary>
+          {newSellers.length > 0 && <p className="section-copy">신규 셀러: {newSellers.map(([c, s]) => `${s} (${cn(c)})`).join(', ')}</p>}
+          {topMoves.map(([k, v]) => <div key={k} className="section-copy">
+            <b>{cfg.sites[k.split('|')[0]]?.n ?? k.split('|')[0]} · {cn(k.split('|')[1])}</b>
+            <ul>{v.entered.map(([t, u]) => <li key={u}>진입 · <a className="rr-link" href={u} target="_blank" rel="noopener noreferrer">{t}</a></li>)}
+              {v.left.map(([t, u]) => <li key={u}>이탈 · <a className="rr-link" href={u} target="_blank" rel="noopener noreferrer">{t}</a></li>)}</ul>
+          </div>)}
+        </details>}
         {!diffBase ? <Empty>이전 수집분이 쌓이면 가격·노출 변경을 비교할 수 있습니다.</Empty> : baseItems.loading || !diff ? <Skeleton h={160} /> : <>
           <div style={{ marginBottom: 10 }}>
             <ToggleGroup value={diffTab} onChange={(v) => { setDiffTab(v); setDiffLimit(DIFF_STEP); }}
@@ -613,7 +628,7 @@ export default function MarketEsim({ market }: { market: MarketKey }) {
         {cfg.heroMode === 'per' && <><h3>기간권 최저가</h3><p>최저가 KPI는 같은 기간권(예: 3일권)끼리 총액(KRW)을 비교합니다. 기간 필터를 선택하지 않으면 3일권, 하나 이상 선택하면 가장 짧은 선택 기간 기준입니다. 7일권은 6~7일, 8일+는 8일 이상 상품을 묶습니다.</p></>}
         <h3>1일당 가격</h3><p>{cfg.currency} 가격을 실시간 환율(Frankfurter, ECB 기준)로 KRW 환산한 뒤 사용기간(일)으로 나눈 값입니다. 사용기간을 알 수 없는 상품은 1일당 비교에서 제외됩니다. 환율 조회에 실패하면 최근 성공 환율 캐시(최대 7일)를 쓰고, 캐시도 없으면 KRW 환산이 비활성화됩니다.</p>
         <h3>제외되는 상품</h3><p>{market === 'jp' ? '일본 국내 통신사 가입 패키지(UQ mobile 등)나 SIM과 무관한 상품, 검색 국가와 다른 목적지 상품은 숨깁니다. “이상치 제외”는 ¥100 미만의 비정상 가격을 숨기는 토글입니다(상세 필터).' : '미국 현지 통신사 플랜(T-Mobile·Jethro Mobile·“USA eSIM” 등), eSIM 어댑터·리더·물리 eSIM 카드, IoT·트래커·카메라용 SIM, SIM과 무관한 상품, 제목이 없는 행은 숨깁니다. 여러 나라를 함께 안내하는 다국가 플랜은 제외하지 않습니다.'}</p>
-        {cfg.vendorBy === 'seller' && <><h3>셀러 경쟁력</h3><p>Amazon US는 플랫폼이 하나라 셀러 기준으로 비교합니다. 국가 × 기간권 칸마다 1일당 가격이 가장 낮은 셀러가 “최저가 보유”로 집계됩니다. 같은 사업자의 다른 스토어명은 합치지 않습니다.</p></>}
+        {cfg.vendorBy === 'seller' && <><h3>셀러 경쟁력</h3><p>Amazon US는 플랫폼이 하나라 셀러 기준으로 비교합니다. 국가 × 기간권 칸마다 1일당 가격이 가장 낮은 셀러가 “최저가 보유”로 집계됩니다. 같은 사업자가 분명한 다른 스토어명만 합칩니다. 옵션이 여러 개인 상품은 옵션별 가격을 비교에 쓰되, 상품 수와 점유율은 상품 1개로 셉니다.</p></>}
         <h3>시점별 변경 상품</h3><p>“비교 기준”에서 이전 수집 시점을 고르면 같은 국가·{cfg.vendorBy === 'site' ? '플랫폼' : '사이트'} 시리즈에서 가격이 달라졌거나({cfg.currency} 기준), 검색 결과에 새로 나타났거나(신규 노출) 사라진(노출 종료) 상품을 보여줍니다. ‘노출 종료’는 판매 종료가 아니라 수집 범위 밖으로 밀린 경우도 포함합니다.</p>
         <h3>가격 추이</h3><p>수집 시점별 상품 중앙가({cfg.currency})입니다. 표본이 {cfg.minTrendN}개 미만인 수집분은 제외합니다.</p>
         <h3>주요 용어</h3>

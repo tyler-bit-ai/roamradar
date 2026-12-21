@@ -55,7 +55,7 @@ test('buildGroups: latest first, runs grouped by date (newest run per series win
   assert.equal(resolveDataPath('https://x/d/dashboard/data/', './data/a.jsonl', ''), 'https://x/d/dashboard/data/a.jsonl');
 });
 
-const L = (o: Partial<Listing>): Listing => ({ site: 'amazon_us', country: 'kr', title: 't', url: null, price: 1, priceKrw: 1, unit: 100, days: 3, per: '2~3일', dataAmount: null, net: 'local', gen: 'unknown', carriers: [], reviewCount: null, monthlySold: null, isBestseller: null, bestsellerRank: null, sellerBadge: null, searchPosition: null, seller: null, brand: null, asin: null, siteProductId: null, activation: null, usage: null, vendor: 'v', key: Math.random().toString(), dataKind: 'unknown', dailyMb: null, totalMb: null, afterCap: null, phone: null, scope: null, specKey: null, priceBasis: null, ...o });
+const L = (o: Partial<Listing>): Listing => ({ site: 'amazon_us', country: 'kr', title: 't', url: null, price: 1, priceKrw: 1, unit: 100, days: 3, per: '2~3일', dataAmount: null, net: 'local', gen: 'unknown', carriers: [], reviewCount: null, monthlySold: null, isBestseller: null, bestsellerRank: null, sellerBadge: null, searchPosition: null, seller: null, brand: null, asin: null, siteProductId: null, activation: null, usage: null, vendor: 'v', key: Math.random().toString(), dataKind: 'unknown', dailyMb: null, totalMb: null, afterCap: null, phone: null, scope: null, specKey: null, priceBasis: null, optionExtra: false, ...o });
 
 test('premium: US single bucket equals legacy simple median gap', () => {
   const rows = [L({ unit: 100 }), L({ unit: 200 }), L({ unit: 300 }), L({ net: 'roaming', unit: 300 }), L({ net: 'roaming', unit: 400, days: 40 }), L({ net: 'roaming', unit: 500 })];

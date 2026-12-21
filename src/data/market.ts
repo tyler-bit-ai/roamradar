@@ -129,6 +129,7 @@ export interface Listing {
   dataKind: DataKind; dailyMb: number | null; totalMb: number | null; afterCap: string | null;
   phone: boolean | null; scope: 'single' | 'regional' | 'global' | null; specKey: string | null;
   priceBasis: 'listing' | 'option' | 'unresolved' | null;
+  optionExtra: boolean; // an extra day/data option of a product: priced, but not counted as a product
 }
 
 type Raw = Record<string, any>;
@@ -185,6 +186,7 @@ export function normalize(cfg: MarketConfig, raw: Raw, rec: { site: string; coun
     scope: ['single', 'regional', 'global'].includes(raw.plan_scope) ? raw.plan_scope : null,
     specKey: raw.spec_key || null,
     priceBasis: ['listing', 'option', 'unresolved'].includes(raw.price_basis) ? raw.price_basis : null,
+    optionExtra: raw.option_extra === true,
   };
 }
 
@@ -268,7 +270,7 @@ export function specLabel(key: string): string {
 
 /* ── loading: direct bundle (schema v2) or the legacy dashboard files ── */
 export type TrendHistory = Record<string, Record<string, [number, number]>>;
-export interface DateSummary { spec: Record<string, [number, number]>; carrier: Record<string, Record<string, number>>; carrier_weighted: Record<string, Record<string, number>>; new_sellers?: Record<string, string[]> }
+export interface DateSummary { spec: Record<string, [number, number]>; carrier: Record<string, Record<string, number>>; carrier_weighted: Record<string, Record<string, number>>; new_sellers?: Record<string, string[]>; top10?: Record<string, { entered: [string, string][]; left: [string, string][] }> }
 export interface MarketSource {
   mode: 'direct' | 'legacy'; groups: Group[]; trend: TrendHistory; byDate: Record<string, DateSummary>; series: ManifestSeries[];
   load: (g: Group) => Promise<Listing[]>;
