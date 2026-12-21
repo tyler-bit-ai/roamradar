@@ -1,0 +1,1 @@
+{"schema_version":2,"source":"arrivals","generated_at":"2026-12-21T23:54:40Z","run_id":"2026-12-21T23:54:16.765Z","datasets":[{"id":"short","file":"dashboard_data.json","generated_at":"2026-12-21T23:54:16.765Z","count":137},{"id":"long","file":"long_term_data.json","generated_at":"2026-12-21T23:54:16.800Z","count":137}],"files":["dashboard_data.json","long_term_data.json"]}
