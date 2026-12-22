@@ -277,3 +277,5 @@ button.rr-heat__cell:hover { transform: translateY(-1px); box-shadow: var(--surf
   .wds-scroll, .dashboard-main__inner { flex: none; overflow: visible; }
   .wds-header { position: static; }
 }
+/* desktop: every KPI card on one row, however many there are (Overview has 5) */
+@media (min-width: 1181px) { .kpi-grid { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
